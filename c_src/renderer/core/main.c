@@ -2088,6 +2088,13 @@ int main(int argc, char *argv[]) {
     // desktops use to match it with guiltty.desktop: its name and icon in
     // the taskbar and the window switcher.
     (void)SDL_SetAppMetadata("guiltty", nullptr, "guiltty");
+    // On a Wayland compositor without the wp_fifo_v1 protocol (niri,
+    // Sway), SDL3 picks XWayland instead, for frame pacing. guiltty would
+    // then be an X11 window, decorated by XWayland, with input through XIM.
+    // Naming the drivers skips that check. SDL_VIDEO_DRIVER (the same
+    // hint) still wins when it's set, and X11 stays as the fallback.
+    if (SDL_getenv("SDL_VIDEO_DRIVER") == nullptr && SDL_getenv("WAYLAND_DISPLAY") != nullptr)
+        (void)SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "renderer: SDL_Init: %s\n", SDL_GetError());
         return 1;

@@ -8,6 +8,14 @@ Versions before 1.0 may change the config file. When they do, it's listed
 under **Changed** or **Removed**, and guiltty reports old setting names in
 the tab bar instead of ignoring them.
 
+## Unreleased
+
+### Fixed
+- On Wayland compositors without the `wp_fifo_v1` protocol (niri,
+  Sway), guiltty opened as an X11 window through XWayland, with
+  XWayland's plain white title bar. It's now a Wayland window there too.
+  `SDL_VIDEO_DRIVER=x11` still makes it an X11 one.
+
 ## 0.31.0 — 2026-11-23 — zoom, read-only panes, fullscreen
 
 ### Added

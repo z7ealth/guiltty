@@ -2353,3 +2353,35 @@ traffic: answers to its questions and focus reports.
 
 ### Later
 - Hide the tab bar when there's one tab (it was on the list, left out).
+
+## 2026-12-01 — guiltty's own title bar, part 1: be a Wayland window
+
+_Draft: agent, awaiting user_
+
+New machine: Manjaro, with niri and dux-shell instead of GNOME. guiltty
+came up with a plain white bar on top, while Alacritty next to it had a
+dark one that matched the desktop. The first guess was libdecor (the
+library SDL uses to draw a title bar on Wayland) picking a light theme,
+so we tried niri's `prefer-no-csd` and SDL's switch to turn libdecor
+off. Neither did anything, and the reason was that the guess was wrong.
+Looking at the running renderer settled it: its sockets went to
+`/tmp/.X11-unix/X0` and libdecor wasn't even loaded. guiltty was an X11
+window, and the white bar was XWayland's frame.
+
+SDL's own binary had the answer in a string: on a compositor without
+the `wp_fifo_v1` protocol, SDL 3.4 prefers XWayland "for GPU performance
+reasons". GNOME has the protocol; niri doesn't (a twenty-line Wayland
+client listing the registry showed it). Lesson: check what's running
+before explaining it.
+
+The plan, chosen after: guiltty draws its own title bar everywhere, as
+its own row on top, with SDL kept (borderless window, a hit-test for
+dragging and resizing). Part 1 is just making sure that window is a
+Wayland one: the renderer names the drivers, "wayland,x11", when
+there's a Wayland session, and `SDL_VIDEO_DRIVER` still overrides it.
+The Vulkan build needs `vulkan-headers`, which the new machine didn't
+have yet.
+
+### Later
+- A config setting for the title bar (`:guiltty`, `:system`, `:none`),
+  if drawing it always turns out wrong somewhere (a tiling setup).

@@ -35,3 +35,4 @@ the loot (what to read next) and a few questions to check yourself.
 29. [[file:28-conversation.org][The conversation: what programs say to a terminal, and what it answers]]
 30. [[file:29-controlling-guiltty.org][Controlling guiltty from a shell: guiltty NOUN --ACTION]]
 31. [[file:30-visualizer.org][The visualizer: bars that move with the music]]
+32. [[file:31-title-bar.org][The title bar: who draws the top of a window]]

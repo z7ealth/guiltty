@@ -1,0 +1,135 @@
+#+TITLE: The title bar: who draws the top of a window
+#+STARTUP: overview
+
+* The idea
+
+Every window has a bar along its top: its title, a close button, and a
+place to grab it and drag it around. Who draws that bar depends on the
+desktop, and on whether the window is an X11 or a Wayland window. guiltty
+is heading towards drawing its own, in its own colors, the same
+everywhere. This chapter grows with it. For now it covers the first
+step: making sure guiltty is a Wayland window when it can be.
+
+* Two display systems
+
+A Linux desktop today is one of two kinds:
+
+- *X11*: one X server owns the screen. Programs are its clients, and a
+  separate program, the /window manager/, draws the frames and title
+  bars around their windows.
+- *Wayland*: the compositor (GNOME's Mutter, KDE's KWin, niri, Sway)
+  is the display server and the window manager at once. Programs talk
+  to it through /protocols/: small interfaces it advertises, each with a
+  name and a version.
+
+A Wayland compositor can still show X11 programs through *XWayland*,
+an X server that runs as a Wayland client. Under niri, that X server
+comes from a separate program, =xwayland-satellite=.
+
+#+begin_example
+  Wayland program ───────────────────────────────┐
+                                                 v
+  X11 program ──> XWayland ──> xwayland-satellite ──> niri ──> screen
+                  (an X server)  (its window manager,
+                                  a Wayland client)
+#+end_example
+
+* How SDL picks one
+
+guiltty doesn't open windows itself: SDL does (chapter 6). When it
+starts, SDL tries its video drivers in order. With SDL 3.4 that order
+starts with a careful "Wayland, if the compositor has everything for
+smooth frames", then X11, then Wayland anyway. "Everything" is one
+protocol, =wp_fifo_v1=, which lets a program queue frames in the
+compositor in order. When it's missing, SDL says so (with =SDL_LOGGING=
+on) and goes to X11:
+
+#+begin_example
+This compositor lacks support for the fifo-v1 protocol; falling back to
+XWayland for GPU performance reasons (set SDL_VIDEO_DRIVER=wayland to
+override)
+#+end_example
+
+GNOME has =wp_fifo_v1=. niri 26.04 doesn't. Asked for its protocols
+(the list a Wayland client gets from =wl_registry=), it answers with,
+among others:
+
+#+begin_example
+wp_cursor_shape_manager_v1 2
+wp_fractional_scale_manager_v1 1
+wp_presentation 2
+xdg_wm_base 7
+zwp_text_input_manager_v3 1
+zxdg_decoration_manager_v1 1
+#+end_example
+
+and no =wp_fifo_manager_v1=. So on niri, guiltty was an X11 window:
+=ss -xp= showed its renderer connected to =/tmp/.X11-unix/X0=, and
+=libdecor= (the library Wayland programs use to draw a title bar) was
+never loaded. The white bar on top was XWayland's window frame, which
+nothing in guiltty or in niri's config could change.
+
+* What guiltty does
+
+Before =SDL_Init=, the renderer names the drivers itself when it's in a
+Wayland session (=WAYLAND_DISPLAY= is set):
+
+#+begin_src c
+if (SDL_getenv("SDL_VIDEO_DRIVER") == nullptr && SDL_getenv("WAYLAND_DISPLAY") != nullptr)
+    (void)SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+#+end_src
+
+Naming =wayland= skips the =wp_fifo_v1= check, and =x11= stays as the
+fallback if Wayland fails. A hint set in code is overridden by the
+environment variable of the same name, so =SDL_VIDEO_DRIVER=x11= still
+picks X11, for a test or a bad day. It's in
+[[file:../c_src/renderer/core/main.c::SDL_HINT_VIDEO_DRIVER][main.c]], just before =SDL_Init=.
+
+** The price: vsync without wp_fifo_v1
+
+SDL's caution isn't for nothing. Both renderers wait for the screen
+before showing a frame (Vulkan's =VK_PRESENT_MODE_FIFO_KHR=, GL's swap
+interval 1). On Wayland, without =wp_fifo_v1=, that wait is built from
+/frame callbacks/: the compositor tells a program "now is a good time
+to draw". A compositor may send them slowly, or not at all, to a window
+nobody can see, on another workspace. Then the renderer's next frame
+waits until the window is seen again. That's harmless for guiltty:
+Elixir waits for each frame's report before sending more rows (chapter
+22), so nothing piles up, and the window catches up when you look at it.
+If it ever stalls while visible, this is the first place to look.
+
+* Loot
+
+- The Wayland book (wayland-book.com): "Protocol design", "The
+  registry", "XDG shell basics".
+- =wp_fifo_v1= and =wp_presentation= on wayland.app (the protocol
+  explorer).
+- The SDL3 wiki: =SDL_HINT_VIDEO_DRIVER=, =SDL_SetHint=, and the
+  "README-wayland" page.
+- Vulkan spec, =VkPresentModeKHR=: what =FIFO= promises.
+- niri's wiki, "Xwayland".
+
+* Questions
+
+1. Why did guiltty open an X11 window on niri, but a Wayland one on GNOME?
+2. Why did niri's =prefer-no-csd= not remove guiltty's white bar?
+3. How do you make guiltty an X11 window again, without rebuilding it?
+4. What can go wrong with vsync on a compositor without =wp_fifo_v1=,
+   and why doesn't it hurt guiltty much?
+
+** Answers
+:PROPERTIES:
+:VISIBILITY: folded
+:END:
+
+1. SDL 3.4 only prefers Wayland when the compositor has =wp_fifo_v1=.
+   GNOME has it, niri doesn't, so SDL went to X11 through XWayland.
+2. =prefer-no-csd= is about Wayland windows' own title bars, which niri
+   asks through =xdg-decoration=. guiltty was an X11 window, framed by
+   XWayland's side, so the setting never reached it.
+3. Start it with =SDL_VIDEO_DRIVER=x11=: the environment variable wins
+   over a hint set in code.
+4. The wait for the screen comes from frame callbacks, which a hidden
+   window may not get, so a present can wait until the window is seen.
+   Elixir only sends more rows after a frame is reported, so nothing
+   piles up while it waits.
