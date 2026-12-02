@@ -41,6 +41,10 @@ defmodule Guiltty.Config do
       their commands, OSC 133); nil never asks
     * `:bold_is_bright` - bold text in the 8 basic colors uses the bright ones
     * `:tab_bar` - `:bottom` (the default) or `:top`
+    * `:title_bar` - guiltty's own title bar: `:compact` (the default, one
+      text row tall), `:large` (two rows tall, bigger logo and round
+      buttons) or `:none` (no bar: for tiling desktops like niri, which
+      move windows with keys)
     * `:tab_style` - how the tabs look: `:powerline` (the default), `:flat`,
       `:rounded`, `:minimal` or `:separators`; their colors can be set in
       the theme (`tab_bar`, `tab_text`, `tab_active`, `tab_active_text`,
@@ -167,6 +171,7 @@ defmodule Guiltty.Config do
       attention_after: 10,
       bold_is_bright: true,
       tab_bar: :bottom,
+      title_bar: :compact,
       pane_border: %{style: :solid, thickness: :thin, dim_inactive: true},
       tab_style: :powerline,
       ligatures: true,
@@ -422,6 +427,8 @@ defmodule Guiltty.Config do
          {:ok, attention} <- attention_after(get.(:attention_after, d.attention_after)),
          {:ok, bright} <- one_of(:bold_is_bright, get.(:bold_is_bright, true), [true, false]),
          {:ok, tab_bar} <- one_of(:tab_bar, get.(:tab_bar, d.tab_bar), [:top, :bottom]),
+         {:ok, title_bar} <-
+           one_of(:title_bar, get.(:title_bar, d.title_bar), [:compact, :large, :none]),
          {:ok, tab_style} <- one_of(:tab_style, get.(:tab_style, d.tab_style), @tab_styles),
          {:ok, ligatures} <- one_of(:ligatures, get.(:ligatures, d.ligatures), [true, false]),
          {:ok, pane_border} <- pane_border(get.(:pane_border, []), d.pane_border),
@@ -451,6 +458,7 @@ defmodule Guiltty.Config do
          attention_after: attention,
          bold_is_bright: bright,
          tab_bar: tab_bar,
+         title_bar: title_bar,
          tab_style: tab_style,
          ligatures: ligatures,
          pane_border: pane_border,

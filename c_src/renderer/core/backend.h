@@ -97,12 +97,11 @@ struct frame {
         int y, h;
         uint8_t rgb[3];
     } strips[2];
-    // The last row of cells is guiltty's title bar (book chapter 31),
-    // drawn at the window's top, above origin_y; rows counts it. Like the
-    // tab bar's, its cells before title_right start at the window's left
-    // edge and the rest (the buttons) end at its right edge.
+    // The last row of cells is guiltty's title bar's text (book chapter
+    // 31), drawn from the window's left edge at title_y, above origin_y;
+    // rows counts it.
     bool title;
-    int title_right;
+    int title_y;
     uint8_t cursor_rgb[3];
     uint8_t clear_rgb[3]; // the padding around the grid
     int origin_x, origin_y; // where the first row on screen starts, in pixels
@@ -115,9 +114,10 @@ struct frame {
     const struct image_draw *above;
     size_t above_count;
     int clip_x, clip_y, clip_w, clip_h;
-    // guiltty's logo at the left of the title bar, drawn last, anywhere
-    // in the window (image 0: none, in fullscreen).
-    struct image_draw title_icon;
+    // The title bar's pictures, drawn last, anywhere in the window: the
+    // logo and the buttons (none in fullscreen).
+    struct image_draw chrome[4];
+    size_t chrome_count;
 };
 
 // Callers must check every bool and pointer result ([[nodiscard]] can't be

@@ -22,24 +22,25 @@ void main() {
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
     int row = gl_InstanceIndex / u.cols;
     int col = gl_InstanceIndex % u.cols;
-    // The title bar, the last row, goes at the window's top, above
-    // u.origin; the rest (the tab bar and the grid) are body rows.
+    // The title bar's text, the last row, goes at the window's top
+    // (u.title_y), from its left edge; the rest (the tab bar and the grid)
+    // are body rows, from u.origin.
     bool is_title = u.title == 1 && row == u.rows - 1;
     int body = u.rows - u.title;
     if (!is_title && u.first_row_last == 1)
         row = row == 0 ? body - 1 : row - 1;
     bool is_bar = !is_title && row == (u.first_row_last == 1 ? body - 1 : 0);
-    // A bar's ends against the window's sides, past the padding: the tabs
-    // (or the title) from the left edge, the right end (the visualizer,
-    // the status, the buttons) up to the right edge, past the pixels left
-    // over after the last column.
-    int edge = is_title ? u.title_right : u.bar_right;
-    float right = !(is_bar || is_title) ? 0.0
-                  : col < edge          ? -u.origin.x
-                                        : max(u.viewport.x - u.origin.x - float(u.cols) * u.cell.x, 0.0);
+    // The tab bar's ends against the window's sides, past the padding:
+    // the tabs from the left edge, the right end (the visualizer, the
+    // status) up to the right edge, past the pixels left over after the
+    // last column. The title starts at the left edge too.
+    float right = is_title ? -u.origin.x
+                  : !is_bar ? 0.0
+                  : col < u.bar_right ? -u.origin.x
+                                      : max(u.viewport.x - u.origin.x - float(u.cols) * u.cell.x, 0.0);
 
     // Vulkan's y axis points down, like pixel rows: no flip, unlike GL.
-    vec2 origin = is_title ? vec2(u.origin.x, 0.0) : u.origin;
+    vec2 origin = is_title ? vec2(u.origin.x, float(u.title_y)) : u.origin;
     vec2 cell = vec2(col, is_title ? 0 : row);
     vec2 px = origin + (cell + corner) * u.cell + vec2(right, 0.0);
     gl_Position = vec4(px / u.viewport * 2.0 - 1.0, 0.0, 1.0);

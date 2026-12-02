@@ -17,9 +17,9 @@ layout(push_constant, std430) uniform Frame {
     int strike_y;
     int line_thickness;
     int cursor_shape;   // 0 block, 1 underline, 2 bar, 3 hollow block
-    int title;          // 1: the last row is the title bar, drawn at the window's top
+    int title;          // 1: the last row is the title bar's text, drawn at the window's top
     int bar_right;      // the bar's columns before this start at the left edge, the rest end at the right
     vec4 cursor_color;
     vec4 accent;        // the line under the active tab
-    int title_right;    // like bar_right, for the title bar (its buttons)
+    int title_y;        // where that row goes, in pixels from the top
 } u;

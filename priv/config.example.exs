@@ -95,6 +95,12 @@
   # Where the tabs go: :bottom (the default) or :top.
   tab_bar: :bottom,
 
+  # guiltty's own title bar: :compact (the default), one text row tall,
+  # :large, two rows tall with a bigger logo and round buttons, or :none,
+  # no bar at all (for tiling desktops like niri, where you move windows
+  # with keys). It hides in fullscreen.
+  title_bar: :compact,
+
   # How the tabs look:
   #   :flat        side by side, the active one lighter, with
   #                a line along its edge

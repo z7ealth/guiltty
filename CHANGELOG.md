@@ -10,6 +10,8 @@ the tab bar instead of ignoring them.
 
 ## Unreleased
 
+## 0.32.0 — 2026-12-02 — guiltty's own title bar
+
 ### Added
 - guiltty draws its own title bar, the same on every desktop: the
   window's title in the middle and minimize, maximize and close buttons
@@ -17,6 +19,12 @@ the tab bar instead of ignoring them.
   drag the window's edges to resize it. It hides in fullscreen. Double
   clicking it doesn't maximize: use the maximize button. guiltty's logo
   sits at its left.
+- `title_bar: :large` makes the title bar twice as tall, with a bigger
+  logo and round buttons, like GNOME apps' header bars. `:compact`, the
+  default, is one text row tall. It applies to open windows on save.
+- `title_bar: :none` leaves the title bar out, for tiling desktops like
+  niri, where you move and close windows with keys. The window still
+  has no frame from the desktop, and its edges still resize it.
 
 ### Changed
 - Windows have no title bar or frame from the desktop any more (on

@@ -164,6 +164,15 @@ defmodule Guiltty.ConfigTest do
              Config.load(write(dir, "c.exs", "[window: [start: :minimized]]"))
   end
 
+  test "the title bar: compact unless the config says large or none", %{tmp_dir: dir} do
+    assert {:ok, %{title_bar: :compact}} = Config.load(write(dir, "a.exs", "[]"))
+    assert {:ok, %{title_bar: :large}} = Config.load(write(dir, "b.exs", "[title_bar: :large]"))
+    assert {:ok, %{title_bar: :none}} = Config.load(write(dir, "d.exs", "[title_bar: :none]"))
+
+    assert {:error, "title_bar: expected one of" <> _} =
+             Config.load(write(dir, "c.exs", "[title_bar: :huge]"))
+  end
+
   test "the AI tool: its command and where it opens", %{tmp_dir: dir} do
     assert {:ok, %{ai: %{command: nil, position: :right, lock: true}}} =
              Config.load(write(dir, "a.exs", "[]"))

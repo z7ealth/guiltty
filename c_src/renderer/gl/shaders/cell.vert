@@ -17,8 +17,8 @@ uniform int u_cursor2; // its right half when it's on a wide character, or -1
 uniform int u_rows; // rows of cells, the tab bar's and the title bar's included
 uniform int u_first_row_last; // 1: draw row 0 (the tab bar) at the bottom
 uniform int u_bar_right; // the bar's columns before this start at the left edge, the rest end at the right
-uniform int u_title; // 1: the last row is the title bar, drawn at the window's top
-uniform int u_title_right; // like u_bar_right, for the title bar (its buttons)
+uniform int u_title; // 1: the last row is the title bar's text, drawn at the window's top
+uniform int u_title_y; // where that row goes, in pixels from the top
 
 out vec2 v_texel; // position in the atlas, in texels
 out vec2 v_local; // position inside the cell, in pixels
@@ -32,23 +32,24 @@ void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     int row = gl_InstanceID / u_cols;
     int col = gl_InstanceID % u_cols;
-    // The title bar, the last row, goes at the window's top, above
-    // u_origin; the rest (the tab bar and the grid) are body rows.
+    // The title bar's text, the last row, goes at the window's top
+    // (u_title_y), from its left edge; the rest (the tab bar and the grid)
+    // are body rows, from u_origin.
     bool is_title = u_title == 1 && row == u_rows - 1;
     int body = u_rows - u_title;
     if (!is_title && u_first_row_last == 1)
         row = row == 0 ? body - 1 : row - 1;
     bool is_bar = !is_title && row == (u_first_row_last == 1 ? body - 1 : 0);
-    // A bar's ends against the window's sides, past the padding: the tabs
-    // (or the title) from the left edge, the right end (the visualizer,
-    // the status, the buttons) up to the right edge, past the pixels left
-    // over after the last column.
-    int edge = is_title ? u_title_right : u_bar_right;
-    float right = !(is_bar || is_title) ? 0.0
-                  : col < edge          ? -u_origin.x
-                                        : max(u_viewport.x - u_origin.x - float(u_cols) * u_cell.x, 0.0);
+    // The tab bar's ends against the window's sides, past the padding:
+    // the tabs from the left edge, the right end (the visualizer, the
+    // status) up to the right edge, past the pixels left over after the
+    // last column. The title starts at the left edge too.
+    float right = is_title ? -u_origin.x
+                  : !is_bar ? 0.0
+                  : col < u_bar_right ? -u_origin.x
+                                      : max(u_viewport.x - u_origin.x - float(u_cols) * u_cell.x, 0.0);
 
-    vec2 origin = is_title ? vec2(u_origin.x, 0.0) : u_origin;
+    vec2 origin = is_title ? vec2(u_origin.x, float(u_title_y)) : u_origin;
     vec2 cell = vec2(col, is_title ? 0 : row);
     vec2 px = origin + (cell + corner) * u_cell + vec2(right, 0.0);
     vec2 ndc = px / u_viewport * 2.0 - 1.0;

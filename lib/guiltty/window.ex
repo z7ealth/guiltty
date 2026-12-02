@@ -1998,6 +1998,7 @@ defmodule Guiltty.Window do
       opacity: config.window.opacity,
       bold_is_bright: config.bold_is_bright,
       tab_bar: config.tab_bar,
+      title_bar: config.title_bar,
       ligatures: config.ligatures
     }
   end

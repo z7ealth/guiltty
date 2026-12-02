@@ -11,7 +11,7 @@ defmodule Guiltty.Window.Protocol do
 
   alias Guiltty.Theme
 
-  @version 17
+  @version 18
 
   @hello 1
   @setup 2
@@ -85,8 +85,9 @@ defmodule Guiltty.Window.Protocol do
   Window options, live: u16 padding (pixels at scale 1), u8 opacity
   (percent), u8 flags (bit 0: bold is bright, bit 1: tab bar at the
   bottom, bit 2: ligatures, bit 3: start maximized, bit 4: start
-  fullscreen). The start bits only count in the setup, before the window
-  exists.
+  fullscreen, bit 5: the large title bar, bit 6: no title bar). The start
+  bits only count in
+  the setup, before the window exists.
   """
   def options(options), do: [<<@options>>, option_bytes(options)]
 
@@ -94,10 +95,12 @@ defmodule Guiltty.Window.Protocol do
     bottom = Map.get(o, :tab_bar, :top) == :bottom
     ligatures = Map.get(o, :ligatures, false)
     start = Map.get(o, :start, :normal)
+    title_bar = Map.get(o, :title_bar, :compact)
 
     flags =
       bool(bright) + 2 * bool(bottom) + 4 * bool(ligatures) + 8 * bool(start == :maximized) +
-        16 * bool(start == :fullscreen)
+        16 * bool(start == :fullscreen) + 32 * bool(title_bar == :large) +
+        64 * bool(title_bar == :none)
 
     <<padding::16, round(opacity * 100), flags>>
   end

@@ -113,13 +113,13 @@ three changes:
    0 viewport.xy   8 origin.xy  16 cell.xy  24 opacity  28 pass
   32 cols  36 atlas_cols  40 cursor  44 cursor2  48 rows  52 first_row_last
   56 underline_y  60 strike_y  64 line_thickness  68 cursor_shape  72 title
-  76 bar_right   80 cursor_color.rgba   96 accent.rgba   112 title_right
+  76 bar_right   80 cursor_color.rgba   96 accent.rgba   112 title_y
 #+end_example
 
 =static_assert(sizeof(struct push) == 116 && offsetof(..., cursor_color) == 80 ...)=
 pins the C side. A =vec4= in std430 starts on a 16-byte boundary, so the
 ints before =cursor_color= must end exactly at 80. =title= (chapter 31)
-took the 4 bytes at 72 that used to be padding; =title_right= had no
+took the 4 bytes at 72 that used to be padding; =title_y= had no
 room left there, so it goes after the last =vec4=.
 
 The cells go in as an /instanced/ vertex buffer: one =struct cell= (12
@@ -313,7 +313,7 @@ tagged =:vulkan= are skipped on machines where =vulkaninfo= fails.
    before falling back?
 5. A glyph shows up for the first time. List what happens between the
    atlas bitmap on the CPU and the shader sampling it.
-6. Why does =title_right= sit at offset 112, after =accent=, and not
+6. Why does =title_y= sit at offset 112, after =accent=, and not
    next to =bar_right=?
 
 ** Answers

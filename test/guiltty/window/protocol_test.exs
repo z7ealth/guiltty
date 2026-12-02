@@ -93,6 +93,12 @@ defmodule Guiltty.Window.ProtocolTest do
     assert IO.iodata_to_binary(Protocol.options(Map.put(@options, :ligatures, true))) ==
              <<20, 6::16, 90, 0b101>>
 
+    assert IO.iodata_to_binary(Protocol.options(Map.put(@options, :title_bar, :large))) ==
+             <<20, 6::16, 90, 0b100001>>
+
+    assert IO.iodata_to_binary(Protocol.options(Map.put(@options, :title_bar, :none))) ==
+             <<20, 6::16, 90, 0b1000001>>
+
     assert Protocol.open_url("file:///tmp/x.exs") == <<21, "file:///tmp/x.exs">>
   end
 

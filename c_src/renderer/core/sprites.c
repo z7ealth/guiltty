@@ -244,68 +244,11 @@ static void lock(int w, int h, int thickness, uint8_t *rgba, size_t stride) {
         }
 }
 
-// --- The title bar's buttons ---
-
-// Minimize (a bar), maximize (a square), restore (two squares, one behind
-// the other) and close (an X), in a square of side s centered in the
-// cell: the cell is about twice as tall as wide, so s comes from the
-// width, like the lock's. Lines are `thickness` wide, at least one pixel.
-static bool in_button(uint32_t cp, double x, double y, int w, int h, int thickness) {
-    // On whole pixels, so the lines come out sharp and the same on all
-    // four sides.
-    double s = floor(0.9 * fmin(w, h)), t = fmax(thickness, 1.0);
-    double left = floor((w - s) / 2), top = floor((h - s) / 2), right = left + s, bottom = top + s;
-    // On the outline of the square from (x0, y0) to (x1, y1).
-#define OUTLINE(x0, y0, x1, y1)                                                                    \
-    (x >= (x0) && x <= (x1) && y >= (y0) && y <= (y1) &&                                           \
-     (x < (x0) + t || x > (x1) - t || y < (y0) + t || y > (y1) - t))
-    switch (cp) {
-    case sprite_minimize: // along the square's bottom, where GNOME and Windows put it
-        return x >= left && x <= right && y >= bottom - t && y <= bottom;
-    case sprite_maximize:
-        return OUTLINE(left, top, right, bottom);
-    case sprite_restore: {
-        // The front square, lower left; of the one behind, only the top and
-        // right edges that stick out.
-        double d = 0.25 * s;
-        return OUTLINE(left, top + d, right - d, bottom) ||
-               (OUTLINE(left + d, top, right, bottom - d) && (x > right - d || y < top + d));
-    }
-    case sprite_close:
-        // The two diagonals: distance to y = x and y = -x, around the center.
-        if (x < left || x > right || y < top || y > bottom)
-            return false;
-        double u = x - (left + right) / 2, v = y - (top + bottom) / 2;
-        return fabs(u - v) / sqrt(2.0) <= t / 2 || fabs(u + v) / sqrt(2.0) <= t / 2;
-    default:
-        unreachable();
-    }
-#undef OUTLINE
-}
-
-// Sampled 4 x 4 times a pixel, like the lock, so the X's diagonals and
-// sizes that fall between pixels come out smooth.
-static void button(uint32_t cp, int w, int h, int thickness, uint8_t *rgba, size_t stride) {
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            int hits = 0;
-            for (int sy = 0; sy < 4; sy++)
-                for (int sx = 0; sx < 4; sx++)
-                    hits += in_button(cp, x + (sx + 0.5) / 4, y + (sy + 0.5) / 4, w, h, thickness);
-            if (hits)
-                put(rgba, stride, x, y, (uint8_t)(hits * 255 / 16));
-        }
-}
-
-static bool is_button(uint32_t cp) {
-    return cp >= sprite_minimize && cp <= sprite_close;
-}
-
 bool sprite_has(uint32_t cp) {
     return (cp >= 0x2580 && cp <= 0x259F) ||
            (cp >= 0x2500 && cp <= 0x254B && box_arms[cp - 0x2500] != 0) ||
            (cp >= 0x2574 && cp <= 0x257F) || (cp >= 0x256D && cp <= 0x2570) || is_powerline(cp) ||
-           cp == sprite_lock || is_button(cp);
+           cp == sprite_lock;
 }
 
 bool sprite_render(uint32_t cp, int cell_w, int cell_h, int thickness, uint8_t *rgba, size_t stride) {
@@ -329,10 +272,6 @@ bool sprite_render(uint32_t cp, int cell_w, int cell_h, int thickness, uint8_t *
     }
     if (cp == sprite_lock) {
         lock(cell_w, cell_h, thickness, rgba, stride);
-        return true;
-    }
-    if (is_button(cp)) {
-        button(cp, cell_w, cell_h, thickness, rgba, stride);
         return true;
     }
     return false;

@@ -33,6 +33,7 @@
 
 #include "atlas.h"
 #include "backend.h"
+#include "chrome.h"
 #include "fonts.h"
 #include "images.h"
 #include "protocol.h"
@@ -59,7 +60,6 @@ enum title_button : int8_t {
     TITLE_CLOSE,
     title_button_count,
 };
-constexpr int title_button_w = 3; // columns: the icon in the middle one
 
 struct theme {
     uint8_t palette[palette_size][3];
@@ -119,7 +119,7 @@ struct renderer {
     // The tab bar is drawn at the bottom. It's still row 0 of the cell
     // mirror; only where it's drawn (and where clicks land) changes.
     bool tab_bar_bottom;
-    int pixel_h; // the drawable's height: where the grid goes (grid_y)
+    int pixel_w, pixel_h; // the drawable's size: where the grid and the buttons go
     bool ligatures; // join "->", "!=" and friends when the font has them
     uint8_t start; // OPTION_START_* from the setup: how the window first shows
     int cell_w, cell_h;
@@ -157,14 +157,24 @@ struct renderer {
     uint8_t audio_count; // 0: no bars
     bool status_warning; // draw it as a warning (a broken config)
     // guiltty's own title bar (book chapter 31): the window has no
-    // decorations from the desktop. Shown except in fullscreen.
+    // decorations from the desktop. Shown except in fullscreen, or with
+    // title_bar: :none.
     bool title_bar;
+    bool title_large; // title_bar: :large, two text rows tall
+    bool title_none; // title_bar: :none, no bar at all
     char title[max_short_text];
-    int title_right; // its first button's column
     enum title_button title_hover; // the button under the pointer
     enum title_button title_pressed; // the button a left press started on
-    uint32_t icon_texture; // the logo, at icon_size x icon_size pixels (0: none yet)
-    int icon_size;
+    // Its pictures (chrome.c), as textures: the logo, and each button
+    // unlit and lit. Made for chrome_key; a new one makes them again.
+    bool chrome_made;
+    struct chrome_key {
+        int cell_w, cell_h, thickness;
+        bool large;
+        uint8_t fg[3], bg[3], red[3], bar[3];
+    } chrome_key;
+    uint32_t logo_texture;
+    uint32_t button_textures[chrome_icon_count][2];
     char preedit[max_short_text]; // text being composed in an input method
     uint8_t halo_rgb[3];
     Uint64 halo_until; // SDL ticks (ms); 0 = no halo
@@ -187,35 +197,53 @@ struct renderer {
     size_t placement_count;
 };
 
-// The logo at the title bar's left (book chapter 31): guiltty's icon,
-// baked in like the shaders, so there's no file to find. It's drawn
-// small, so it's made from the biggest one, scaled down on the CPU.
-static const uint8_t logo_png[] = {
-#embed "../../../priv/icons/guiltty-256.png"
-};
-
-// Its side in pixels: three quarters of the bar's height.
-static int icon_size(int cell_h) {
-    return cell_h * 3 / 4;
-}
-
-// Where it starts, and the columns the title leaves it: half a cell in.
-static int icon_x(const struct renderer *r) {
-    return r->cell_w / 2;
-}
-
-static int icon_cols(const struct renderer *r) {
-    return (icon_x(r) + icon_size(r->cell_h) + r->cell_w - 1) / r->cell_w + 1;
-}
-
 // The title bar is the cell mirror's last row.
 static int title_row(const struct renderer *r) {
     return r->rows + 1;
 }
 
-// Its height in pixels: one row of cells, or none in fullscreen.
+// Its height in pixels: one row of cells, two when large, none in
+// fullscreen or with title_bar: :none.
 static int title_h(const struct renderer *r) {
-    return r->title_bar ? r->cell_h : 0;
+    return !r->title_bar ? 0 : r->title_large ? 2 * r->cell_h : r->cell_h;
+}
+
+// Where the title bar's pictures go, in pixels, for its mode and the
+// cell size. Compact: the buttons are three columns wide and lit as a
+// whole. Large: each sits on a circle about half the bar's height, with
+// the same room above it and after the last one, like GNOME's.
+struct title_layout {
+    int h; // the bar's height
+    int logo, logo_x; // the logo's side, and its left edge
+    int slot; // a button's width; each is as tall as the bar
+    int right; // room after the last button
+    int icon, circle; // a button's icon's side, and its circle's (0: none)
+};
+
+static struct title_layout title_layout(const struct renderer *r) {
+    int cw = r->cell_w, ch = r->cell_h;
+    if (!r->title_large) {
+        int logo = ch * 3 / 4;
+        return (struct title_layout){
+            .h = ch,
+            .logo = logo,
+            .logo_x = cw / 2,
+            .slot = 3 * cw,
+            .icon = (int)(0.9 * (cw < ch ? cw : ch)),
+        };
+    }
+    int h = 2 * ch;
+    int circle = h * 13 / 25 / 2 * 2; // even, so it centers on whole pixels
+    int logo = h * 31 / 50;
+    return (struct title_layout){
+        .h = h,
+        .logo = logo,
+        .logo_x = (h - logo) / 2,
+        .slot = circle + h / 4,
+        .right = (h - circle) / 2 - h / 8,
+        .icon = SDL_max(circle / 2, 7),
+        .circle = circle,
+    };
 }
 
 // Reader thread: blocks on stdin and hands each message to the main thread
@@ -937,10 +965,8 @@ static void build_tab_bar(struct renderer *r) {
 }
 
 // The title bar (book chapter 31), cells row rows + 1: the window's
-// title in the middle, and the minimize, maximize and close buttons at the
-// right end, drawn against the window's right edge like the tab bar's
-// status. Its color is the tab bar's; the title dims without the focus,
-// and the button under the pointer lights up (close in the theme's red).
+// title in the middle, in the tab bar's colors, dimmed without the focus.
+// The logo and the buttons are pictures over it (update_chrome).
 static void build_title_bar(struct renderer *r) {
     size_t first = (size_t)title_row(r) * r->cols;
     uint8_t colors[tab_color_count][3];
@@ -952,41 +978,23 @@ static void build_title_bar(struct renderer *r) {
         r->glyphs[first + (size_t)c] = ' ';
     }
 
-    int buttons = title_button_count * title_button_w;
-    r->title_right = r->cols > buttons ? r->cols - buttons : 0;
-    bool maximized = r->window != nullptr && (SDL_GetWindowFlags(r->window) & SDL_WINDOW_MAXIMIZED);
-    static const uint32_t icons[title_button_count] = {sprite_minimize, sprite_maximize, sprite_close};
-    for (int b = 0; b < title_button_count; b++) {
-        struct cell look = bar;
-        memcpy(look.fg, r->theme.fg, 3);
-        if (b == r->title_hover && b == TITLE_CLOSE) {
-            memcpy(look.bg, r->theme.palette[1], 3);
-            memcpy(look.fg, r->theme.bg, 3);
-        } else if (b == r->title_hover) {
-            mix(colors[TAB_COLOR_BAR], r->theme.fg, 15, look.bg);
-        }
-        int col = r->title_right + b * title_button_w;
-        for (int c = col; c < col + title_button_w && c < r->cols; c++) {
-            r->cells[first + (size_t)c] = look;
-            r->glyphs[first + (size_t)c] = ' ';
-        }
-        if (col + 1 < r->cols)
-            r->glyphs[first + (size_t)col + 1] =
-                b == TITLE_MAXIMIZE && maximized ? sprite_restore : icons[b];
-    }
-
     // The title centered in the window, unless that runs into the buttons:
     // then against them, and cut short with "…" if it still doesn't fit.
-    // It never covers the logo.
-    int room = r->title_right - 2;
-    if (room > icon_cols(r)) {
+    // It never covers the logo. The row is drawn from the window's left
+    // edge, so its columns count from there.
+    struct title_layout l = title_layout(r);
+    int width = r->pixel_w > 0 ? r->pixel_w : r->cols * r->cell_w;
+    int buttons = (width - l.right - title_button_count * l.slot) / r->cell_w;
+    int after_logo = (l.logo_x + l.logo + r->cell_w - 1) / r->cell_w + 1;
+    int room = SDL_min(buttons - 1, (int)r->cols);
+    if (room > after_logo) {
         int w = text_columns(r->title);
-        int start = (r->cols - w) / 2;
+        int start = (width / r->cell_w - w) / 2;
         if (start + w > room)
             start = room - w;
-        if (start < icon_cols(r))
-            start = icon_cols(r);
-        row_text_cut(r, first, start, r->title, bar, room + 1);
+        if (start < after_logo)
+            start = after_logo;
+        row_text_cut(r, first, start, r->title, bar, room);
     }
     for (int c = 0; c < r->cols; c++)
         find_slot(r, first + (size_t)c);
@@ -994,56 +1002,78 @@ static void build_title_bar(struct renderer *r) {
     r->dirty = true;
 }
 
-// An area average: each pixel of the size x size result is the mean of
-// the source pixels under it. The source is premultiplied, so averaging
-// its channels is right, and edges don't darken. Returns nullptr when
-// out of memory.
-static uint8_t *shrink(const struct pixels *src, int size) {
-    size_t bytes;
-    if (size <= 0 || ckd_mul(&bytes, (size_t)size * (size_t)size, 4))
-        return nullptr;
-    uint8_t *out = malloc(bytes);
-    if (out == nullptr)
-        return nullptr;
-    for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++) {
-            // The source rectangle: at least one pixel.
-            size_t x0 = (size_t)x * src->width / (size_t)size, x1 = (size_t)(x + 1) * src->width / (size_t)size;
-            size_t y0 = (size_t)y * src->height / (size_t)size, y1 = (size_t)(y + 1) * src->height / (size_t)size;
-            x1 = x1 > x0 ? x1 : x0 + 1;
-            y1 = y1 > y0 ? y1 : y0 + 1;
-            uint32_t sum[4] = {0};
-            for (size_t sy = y0; sy < y1; sy++)
-                for (size_t sx = x0; sx < x1; sx++)
-                    for (int c = 0; c < 4; c++)
-                        sum[c] += src->rgba[(sy * src->width + sx) * 4 + (size_t)c];
-            uint32_t n = (uint32_t)((x1 - x0) * (y1 - y0));
-            for (int c = 0; c < 4; c++)
-                out[((size_t)y * (size_t)size + (size_t)x) * 4 + (size_t)c] = (uint8_t)((sum[c] + n / 2) / n);
-        }
-    return out;
+// A picture from chrome.c as a texture (0 if it couldn't be made).
+static uint32_t upload_chrome(struct renderer *r, bool made, struct pixels *px) {
+    if (!made)
+        return 0;
+    uint32_t texture = renderer_backend.image_create(r->backend, px->width, px->height, px->rgba);
+    free(px->rgba);
+    return texture;
 }
 
-// The logo's texture, at the size the cells call for now. A new font or
-// screen scale changes it; otherwise it's made once. Without it (it
-// didn't decode, no memory) the bar just has no logo.
-static void update_title_icon(struct renderer *r) {
-    int size = icon_size(r->cell_h);
-    if (size == r->icon_size)
+static void free_chrome(struct renderer *r) {
+    if (r->logo_texture != 0)
+        renderer_backend.image_destroy(r->backend, r->logo_texture);
+    r->logo_texture = 0;
+    for (int i = 0; i < chrome_icon_count; i++)
+        for (int lit = 0; lit < 2; lit++) {
+            if (r->button_textures[i][lit] != 0)
+                renderer_backend.image_destroy(r->backend, r->button_textures[i][lit]);
+            r->button_textures[i][lit] = 0;
+        }
+}
+
+// The title bar's pictures, for the cell size, its mode and the colors
+// now. They're made again only when one of those changes (a new font,
+// theme or mode), not on every hover: both looks of each button are made
+// at once. Whatever can't be made (out of memory, out of textures) just
+// isn't drawn.
+static void update_chrome(struct renderer *r) {
+    uint8_t colors[tab_color_count][3];
+    tab_colors(r, colors);
+    struct chrome_key key;
+    memset(&key, 0, sizeof key); // memcmp below compares the padding too
+    key.cell_w = r->cell_w;
+    key.cell_h = r->cell_h;
+    key.thickness = r->atlas.line_thickness;
+    key.large = r->title_large;
+    memcpy(key.fg, r->theme.fg, 3);
+    memcpy(key.bg, r->theme.bg, 3);
+    memcpy(key.red, r->theme.palette[1], 3);
+    memcpy(key.bar, colors[TAB_COLOR_BAR], 3);
+    if (r->chrome_made && memcmp(&key, &r->chrome_key, sizeof key) == 0)
         return;
-    if (r->icon_texture != 0)
-        renderer_backend.image_destroy(r->backend, r->icon_texture);
-    r->icon_texture = 0;
-    r->icon_size = size;
-    struct pixels logo;
-    if (!image_decode(IMAGE_PNG, 0, 0, logo_png, sizeof logo_png, &logo))
-        return;
-    uint8_t *rgba = shrink(&logo, size);
-    free(logo.rgba);
-    if (rgba == nullptr)
-        return;
-    r->icon_texture = renderer_backend.image_create(r->backend, (uint32_t)size, (uint32_t)size, rgba);
-    free(rgba);
+    free_chrome(r);
+    r->chrome_key = key;
+    r->chrome_made = true;
+
+    struct title_layout l = title_layout(r);
+    struct pixels px;
+    r->logo_texture = upload_chrome(r, chrome_logo(l.logo, &px), &px);
+    // The font's line thickness, a little more on a large bar on a HiDPI
+    // screen, so the icons grow with it.
+    int thickness = l.circle > 0 ? SDL_max(key.thickness, (l.h + 16) / 32) : key.thickness;
+    for (int i = 0; i < chrome_icon_count; i++)
+        for (int lit = 0; lit < 2; lit++) {
+            struct chrome_look look = {.icon = l.icon, .thickness = thickness, .circle = l.circle};
+            memcpy(look.fg, key.fg, 3);
+            memcpy(look.bg, key.fg, 3);
+            if (lit && i == CHROME_CLOSE) {
+                // Close, lit: the theme's red, the icon in the background color.
+                memcpy(look.bg, key.red, 3);
+                memcpy(look.fg, key.bg, 3);
+                look.bg_alpha = 255;
+            } else if (l.circle > 0) {
+                // Large: a faint circle, a little stronger under the pointer.
+                look.bg_alpha = lit ? 46 : 26;
+            } else if (lit) {
+                // Compact: the whole button a little lighter than the bar.
+                mix(key.bar, key.fg, 15, look.bg);
+                look.bg_alpha = 255;
+            }
+            r->button_textures[i][lit] =
+                upload_chrome(r, chrome_button((enum chrome_icon)i, &look, l.slot, l.h, &px), &px);
+        }
 }
 
 // Keep a title's text, minus control characters.
@@ -1132,16 +1162,12 @@ static int bar_y(const struct renderer *r) {
     return r->tab_bar_bottom ? grid_y(r) + r->rows * r->cell_h : title_h(r);
 }
 
-// Rows of cells beside the grid's: the tab bar, and the title bar.
-static int extra_rows(const struct renderer *r) {
-    return r->title_bar ? 2 : 1;
-}
-
 // How many cells fit in a drawable of w x h pixels, beside the bars:
-// padding on both sides across, on the far side from the tab bar down.
+// padding on both sides across, on the far side from the tab bar down,
+// and the title bar on top.
 static void grid_for_pixels(const struct renderer *r, int w, int h, uint16_t *cols, uint16_t *rows) {
     int c = (w - 2 * r->padding) / r->cell_w;
-    int n = (h - r->padding) / r->cell_h - extra_rows(r);
+    int n = (h - r->padding - title_h(r)) / r->cell_h - 1;
     *cols = (uint16_t)SDL_clamp(c, 1, max_grid);
     *rows = (uint16_t)SDL_clamp(n, 1, max_grid);
 }
@@ -1189,6 +1215,8 @@ static void grid_for_pixels(const struct renderer *r, int w, int h, uint16_t *co
     r->opacity = opacity;
     r->bold_is_bright = flags & OPTION_BOLD_IS_BRIGHT;
     r->tab_bar_bottom = flags & OPTION_TAB_BAR_BOTTOM;
+    r->title_large = flags & OPTION_TITLE_BAR_LARGE;
+    r->title_none = flags & OPTION_TITLE_BAR_NONE;
     r->ligatures = flags & OPTION_LIGATURES;
     r->start = flags & (OPTION_START_MAXIMIZED | OPTION_START_FULLSCREEN);
     return true;
@@ -1258,7 +1286,7 @@ static void set_minimum_size(struct renderer *r) {
     if (density <= 0)
         density = 1;
     int w = min_cols * r->cell_w + 2 * r->padding,
-        h = (min_rows + extra_rows(r)) * r->cell_h + r->padding;
+        h = (min_rows + 1) * r->cell_h + r->padding + title_h(r);
     SDL_SetWindowMinimumSize(r->window, (int)((float)w / density), (int)((float)h / density));
 }
 
@@ -1528,15 +1556,20 @@ static void read_placements(struct renderer *r, struct reader *rd) {
         return true;
     case MSG_OPTIONS: {
         int padding = r->padding_option;
+        bool large = r->title_large, none = r->title_none;
         if (!read_options(&rd, r))
             return false;
         update_text_area(r); // the tab bar may have moved
         if (r->opacity < 100 && !r->transparent)
             fprintf(stderr, "renderer: opacity applies to windows opened from now on\n");
         // Elixir sends every row again (bold may have changed colors). New
-        // padding means a new grid for the same window.
-        if (padding != r->padding_option) {
+        // padding, or a title bar of another height, means a new grid for
+        // the same window.
+        if (padding != r->padding_option || large != r->title_large || none != r->title_none) {
             r->padding = (int)lroundf((float)r->padding_option * r->scale);
+            bool fullscreen = SDL_GetWindowFlags(r->window) & SDL_WINDOW_FULLSCREEN;
+            r->title_bar = !r->title_none && !fullscreen;
+            r->title_hover = r->title_pressed = TITLE_NONE;
             set_minimum_size(r);
             int w, h;
             if (!SDL_GetWindowSizeInPixels(r->window, &w, &h))
@@ -1836,9 +1869,10 @@ static void draw(struct renderer *r) {
     struct frame frame = {
         .cols = r->cols,
         // The title bar is the last row: leaving it out hides it.
-        .rows = (uint16_t)(r->rows + extra_rows(r)),
+        .rows = (uint16_t)(r->rows + 1 + r->title_bar),
         .title = r->title_bar,
-        .title_right = r->title_right,
+        // The title's row of cells, centered in the bar.
+        .title_y = (title_h(r) - r->cell_h) / 2,
         .cells = r->cells,
         .dirty_first = r->dirty_first,
         .dirty_last = r->dirty_last,
@@ -1887,19 +1921,41 @@ static void draw(struct renderer *r) {
         frame.above = draws + below;
         frame.above_count = above;
     }
-    if (r->title_bar)
-        update_title_icon(r);
-    if (r->title_bar && r->icon_texture != 0) {
-        float size = (float)r->icon_size;
-        frame.title_icon = (struct image_draw){
-            .image = r->icon_texture,
-            .x = (float)icon_x(r),
-            .y = (float)((title_h(r) - r->icon_size) / 2),
-            .w = size,
-            .h = size,
-            .u1 = 1,
-            .v1 = 1,
-        };
+    // The title bar's pictures, over everything: the logo, and the
+    // buttons, each unlit or lit, maximize's showing restore while
+    // maximized.
+    if (r->title_bar) {
+        update_chrome(r);
+        struct title_layout l = title_layout(r);
+        size_t n = 0;
+        if (r->logo_texture != 0)
+            frame.chrome[n++] = (struct image_draw){
+                .image = r->logo_texture,
+                .x = (float)l.logo_x,
+                .y = (float)((l.h - l.logo) / 2),
+                .w = (float)l.logo,
+                .h = (float)l.logo,
+                .u1 = 1,
+                .v1 = 1,
+            };
+        bool maximized = SDL_GetWindowFlags(r->window) & SDL_WINDOW_MAXIMIZED;
+        static const enum chrome_icon icons[title_button_count] = {CHROME_MINIMIZE, CHROME_MAXIMIZE,
+                                                                   CHROME_CLOSE};
+        int x = r->pixel_w - l.right - title_button_count * l.slot;
+        for (int b = 0; b < title_button_count; b++, x += l.slot) {
+            enum chrome_icon icon = b == TITLE_MAXIMIZE && maximized ? CHROME_RESTORE : icons[b];
+            uint32_t texture = r->button_textures[icon][b == r->title_hover];
+            if (texture != 0)
+                frame.chrome[n++] = (struct image_draw){
+                    .image = texture,
+                    .x = (float)x,
+                    .w = (float)l.slot,
+                    .h = (float)l.h,
+                    .u1 = 1,
+                    .v1 = 1,
+                };
+        }
+        frame.chrome_count = n;
     }
     frame.clip_x = r->padding;
     frame.clip_y = grid_y(r);
@@ -1934,6 +1990,7 @@ static void draw(struct renderer *r) {
 
 [[nodiscard]] static bool on_pixel_size(struct renderer *r, int w, int h) {
     renderer_backend.resize(r->backend, w, h);
+    r->pixel_w = w;
     r->pixel_h = h;
     r->dirty = true;
     uint16_t cols, rows;
@@ -1994,24 +2051,28 @@ static bool protocol_button(uint8_t sdl_button, uint8_t *out) {
     return true;
 }
 
-// The title bar's button at a column of it, if any. Its columns start at
-// the window's left edge, like the tab bar's (the vertex shader moves
-// them), but the buttons end at the right edge: count those from there.
+// The title bar's button under a point, if any (x in window
+// coordinates). The buttons end at the window's right edge, so count from
+// there.
 static enum title_button title_button_at(const struct renderer *r, float x) {
     float density = SDL_GetWindowPixelDensity(r->window);
-    int w;
-    if (density <= 0 || !SDL_GetWindowSizeInPixels(r->window, &w, nullptr))
+    if (density <= 0)
         return TITLE_NONE;
-    int from_right = (w - (int)(x * density)) / r->cell_w; // whole columns to the right edge
-    int b = title_button_count - 1 - from_right / title_button_w;
-    return b >= 0 && b < title_button_count ? (enum title_button)b : TITLE_NONE;
+    struct title_layout l = title_layout(r);
+    // Pixels from the pointer to where the last button ends.
+    int before_end = r->pixel_w - l.right - (int)(x * density);
+    if (before_end <= 0)
+        return TITLE_NONE;
+    int b = title_button_count - 1 - (before_end - 1) / l.slot;
+    return b >= 0 ? (enum title_button)b : TITLE_NONE;
 }
 
+// The lit button is a picture of its own: the next frame shows it.
 static void set_title_hover(struct renderer *r, enum title_button b) {
     if (b == r->title_hover)
         return;
     r->title_hover = b;
-    build_title_bar(r);
+    r->dirty = true;
 }
 
 // A button was clicked: pressed and released on it.
@@ -2152,8 +2213,9 @@ static void handle_mouse(struct renderer *r, const SDL_Event *ev) {
 }
 
 // The title bar comes and goes with fullscreen: the grid gets its row or
-// gives it back.
+// gives it back. With title_bar: :none it stays away.
 [[nodiscard]] static bool show_title_bar(struct renderer *r, bool on) {
+    on = on && !r->title_none;
     if (on == r->title_bar)
         return true;
     r->title_bar = on;
@@ -2316,7 +2378,7 @@ static bool is_paste(SDL_Keycode key, SDL_Keymod mod) {
         break;
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED:
-        build_title_bar(r); // maximize's icon becomes restore's, and back
+        r->dirty = true; // maximize's icon becomes restore's, and back
         break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
         set_title_hover(r, TITLE_NONE);
@@ -2462,6 +2524,8 @@ int main(int argc, char *argv[]) {
             return 2;
         }
     }
+    // title_bar: :none, read in the setup: the window starts without it.
+    r.title_bar = !r.title_none;
 
     int status = 1;
     // The window's class (WM_CLASS on X11, app_id on Wayland) is what
@@ -2490,7 +2554,7 @@ int main(int argc, char *argv[]) {
 
     int width, height;
     if (ckd_mul(&width, (int)r.cols, r.cell_w) || ckd_add(&width, width, 2 * r.padding) ||
-        ckd_mul(&height, (int)r.rows + extra_rows(&r), r.cell_h) || ckd_add(&height, height, r.padding))
+        ckd_mul(&height, (int)r.rows + 1, r.cell_h) || ckd_add(&height, height, r.padding + title_h(&r)))
         goto out_font;
     if (!renderer_backend.configure())
         goto out_font;
@@ -2499,7 +2563,9 @@ int main(int argc, char *argv[]) {
     // channel, which the compositor blends with what's behind it. It can
     // only be chosen now, so a later change of opacity needs a new window.
     // BORDERLESS: no title bar or frame from the desktop (on Wayland, no
-    // libdecor either): guiltty draws its own (book chapter 31).
+    // libdecor either): guiltty draws its own (book chapter 31). Even with
+    // title_bar: :none, so that no bar at all means none from libdecor
+    // either; tiling desktops (niri, sway) move windows themselves.
     r.transparent = r.opacity < 100;
     r.window = SDL_CreateWindow("guiltty", width, height,
                                 renderer_backend.window_flags | SDL_WINDOW_RESIZABLE |

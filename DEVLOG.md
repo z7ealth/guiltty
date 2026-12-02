@@ -2437,3 +2437,39 @@ existed), which a screenshot caught before anything else did.
 ### Later
 - Ghostty-like header bar: round window controls, a new tab (+)
   button, a menu (☰). The menu needs a popup drawn in cells.
+
+## 2026-12-01 — two title bar sizes
+
+_Draft: agent, awaiting user_
+
+`title_bar: :large` asked for buttons bigger than a row of text, which
+the cell grid can't draw: a glyph is one cell tall. So the buttons left
+the glyph atlas and became pictures, like the logo, drawn on the CPU at
+exactly their size by a new file, `chrome.c`, that holds everything the
+title bar shows that isn't text. The sprite buttons from earlier today
+are gone. Each button gets two pictures, unlit and lit, so a hover only
+swaps which one the next frame uses.
+
+The title text stays a row of cells; in the large bar the shader moves
+that row down to the middle (`title_y` took the place of `title_right`,
+which nothing needed once the buttons weren't cells). The first large
+icons came out bold, 2 pixel lines on an 8 pixel icon; half the circle
+and the font's own thickness looked like GNOME's.
+
+The setting rides in a spare bit of the OPTIONS flags: protocol 18.
+
+## 2026-12-01 — no title bar at all
+
+_Draft: agent, awaiting user_
+
+On niri the bar only gets in the way: windows tile, and keys move and
+close them. `title_bar: :none` turned out to be almost free, because
+fullscreen already hides the bar. The renderer now keeps two flags:
+the setting, and whether the bar is shown right now. Fullscreen can only
+hide a bar the setting allows.
+
+The tempting version, handing the frame back to the desktop with
+`SDL_SetWindowBordered`, would have brought back the very bar we got rid
+of: on niri without `prefer-no-csd`, libdecor draws one. So the window
+stays borderless. Bit 6 went into protocol 18, which isn't committed
+yet, so the version didn't move.

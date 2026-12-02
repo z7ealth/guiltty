@@ -59,11 +59,11 @@ struct push {
     int32_t line_thickness, cursor_shape, title, bar_right;
     float cursor_color[4];
     float accent[4];
-    int32_t title_right;
+    int32_t title_y;
 };
 // 116 bytes: within the 128 every Vulkan device must allow.
 static_assert(sizeof(struct push) == 116 && offsetof(struct push, bar_right) == 76 &&
-              offsetof(struct push, cursor_color) == 80 && offsetof(struct push, title_right) == 112);
+              offsetof(struct push, cursor_color) == 80 && offsetof(struct push, title_y) == 112);
 
 // The image pipeline's push constants (shaders/image.vert's `Image`
 // block). Same pipeline layout as the cells: it fits in their range.
@@ -1210,7 +1210,7 @@ static void fill_push(const struct vk *vk, const struct frame *frame, struct pus
         .first_row_last = frame->first_row_last ? 1 : 0,
         .bar_right = frame->bar_right,
         .title = frame->title ? 1 : 0,
-        .title_right = frame->title_right,
+        .title_y = frame->title_y,
         // Underline just below the baseline; strikethrough through the
         // middle of lowercase letters. As in the GL backend.
         .underline_y = vk->baseline + 1,
@@ -1380,9 +1380,9 @@ static void vk_draw_frame(void *state, const struct frame *frame) {
     vkCmdPushConstants(cmd, vk->layout, stages, 0, sizeof push, &push);
     vkCmdDraw(cmd, 4, (uint32_t)ncells, 0, 0);
     record_images(vk, cmd, grid, frame->above, frame->above_count);
-    // The title bar's logo, last.
+    // The title bar's pictures, last.
     const int window[4] = {0, 0, (int)vk->extent.width, (int)vk->extent.height};
-    record_images(vk, cmd, window, &frame->title_icon, frame->title_icon.image != 0);
+    record_images(vk, cmd, window, frame->chrome, frame->chrome_count);
     vkCmdEndRendering(cmd);
 
     if (capture)

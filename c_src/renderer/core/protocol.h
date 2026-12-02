@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-constexpr uint16_t protocol_version = 17;
+constexpr uint16_t protocol_version = 18;
 
 // Largest message we accept; anything bigger is a protocol error. An IMAGE
 // can carry 64 MB of pixels (4096 x 4096 RGBA), plus its header.
@@ -136,6 +136,8 @@ enum option_flag : uint8_t {
     OPTION_LIGATURES = 0x04,
     OPTION_START_MAXIMIZED = 0x08,
     OPTION_START_FULLSCREEN = 0x10,
+    OPTION_TITLE_BAR_LARGE = 0x20, // two text rows tall (book chapter 31)
+    OPTION_TITLE_BAR_NONE = 0x40,  // no title bar at all
 };
 constexpr size_t options_size = sizeof(uint16_t) + 2;
 enum tab_style : uint8_t {

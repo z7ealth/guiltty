@@ -109,7 +109,7 @@ struct gl {
     struct {
         GLint viewport, origin, cell, cols, atlas_cols, cursor, cursor2, pass, atlas,
             cursor_color, underline_y, strike_y, line_thickness, cursor_shape, accent, opacity,
-            rows, first_row_last, bar_right, title, title_right;
+            rows, first_row_last, bar_right, title, title_y;
     } u; // uniform locations
 };
 
@@ -198,7 +198,7 @@ struct gl {
     LOC(first_row_last, "u_first_row_last");
     LOC(bar_right, "u_bar_right");
     LOC(title, "u_title");
-    LOC(title_right, "u_title_right");
+    LOC(title_y, "u_title_y");
 #undef LOC
     return true;
 }
@@ -473,7 +473,7 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->Uniform1i(gl->u.first_row_last, frame->first_row_last ? 1 : 0);
     f->Uniform1i(gl->u.bar_right, frame->bar_right);
     f->Uniform1i(gl->u.title, frame->title ? 1 : 0);
-    f->Uniform1i(gl->u.title_right, frame->title_right);
+    f->Uniform1i(gl->u.title_y, frame->title_y);
 
     f->BindVertexArray(gl->vao);
     f->ActiveTexture(GL_TEXTURE0);
@@ -496,10 +496,10 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->Uniform1i(gl->u.pass, 1);
     f->DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)ncells);
 
-    // Images over the text, then the title bar's logo.
+    // Images over the text, then the title bar's pictures.
     draw_images(gl, grid, frame->above, frame->above_count);
     const int window[4] = {0, 0, gl->width, gl->height};
-    draw_images(gl, window, &frame->title_icon, frame->title_icon.image != 0);
+    draw_images(gl, window, frame->chrome, frame->chrome_count);
 
     if (frame->capture != nullptr)
         capture(gl, frame->capture);
