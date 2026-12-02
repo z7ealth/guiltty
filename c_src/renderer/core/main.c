@@ -51,6 +51,16 @@ constexpr int min_tab_label = 6; // columns: tabs shrink to this before the bar 
 constexpr int min_tab_room = 16; // columns the tabs keep before the visualizer gives way
 constexpr size_t max_short_text = 256; // tab titles, status, preedit (bytes, with the NUL)
 
+// The title bar's buttons, right to left from its end: close last.
+enum title_button : int8_t {
+    TITLE_NONE = -1,
+    TITLE_MINIMIZE,
+    TITLE_MAXIMIZE,
+    TITLE_CLOSE,
+    title_button_count,
+};
+constexpr int title_button_w = 3; // columns: the icon in the middle one
+
 struct theme {
     uint8_t palette[palette_size][3];
     uint8_t fg[3], bg[3], cursor[3];
@@ -117,9 +127,10 @@ struct renderer {
     // a new font can change it while cols and rows stay the same.
     int sent_cell_w, sent_cell_h;
     // The terminal grid is cols x rows. The cell mirror has one more row on
-    // top, the tab bar, so grid row i is cells row i + 1.
+    // top, the tab bar, so grid row i is cells row i + 1; and one at the
+    // end, cells row rows + 1, the title bar.
     uint16_t cols, rows;
-    struct cell *cells; // cols * (rows + 1)
+    struct cell *cells; // cols * (rows + 2)
     uint32_t *glyphs; // what each cell shows (codepoint or cluster id), to look it up again
     struct cluster *clusters; // indexed by id - first_cluster
     uint32_t cluster_cap;
@@ -145,6 +156,15 @@ struct renderer {
     uint8_t audio[max_audio_bands]; // the visualizer's bands (MSG_AUDIO)
     uint8_t audio_count; // 0: no bars
     bool status_warning; // draw it as a warning (a broken config)
+    // guiltty's own title bar (book chapter 31): the window has no
+    // decorations from the desktop. Shown except in fullscreen.
+    bool title_bar;
+    char title[max_short_text];
+    int title_right; // its first button's column
+    enum title_button title_hover; // the button under the pointer
+    enum title_button title_pressed; // the button a left press started on
+    uint32_t icon_texture; // the logo, at icon_size x icon_size pixels (0: none yet)
+    int icon_size;
     char preedit[max_short_text]; // text being composed in an input method
     uint8_t halo_rgb[3];
     Uint64 halo_until; // SDL ticks (ms); 0 = no halo
@@ -166,6 +186,37 @@ struct renderer {
     struct placement *placements; // for the grid of cols x rows
     size_t placement_count;
 };
+
+// The logo at the title bar's left (book chapter 31): guiltty's icon,
+// baked in like the shaders, so there's no file to find. It's drawn
+// small, so it's made from the biggest one, scaled down on the CPU.
+static const uint8_t logo_png[] = {
+#embed "../../../priv/icons/guiltty-256.png"
+};
+
+// Its side in pixels: three quarters of the bar's height.
+static int icon_size(int cell_h) {
+    return cell_h * 3 / 4;
+}
+
+// Where it starts, and the columns the title leaves it: half a cell in.
+static int icon_x(const struct renderer *r) {
+    return r->cell_w / 2;
+}
+
+static int icon_cols(const struct renderer *r) {
+    return (icon_x(r) + icon_size(r->cell_h) + r->cell_w - 1) / r->cell_w + 1;
+}
+
+// The title bar is the cell mirror's last row.
+static int title_row(const struct renderer *r) {
+    return r->rows + 1;
+}
+
+// Its height in pixels: one row of cells, or none in fullscreen.
+static int title_h(const struct renderer *r) {
+    return r->title_bar ? r->cell_h : 0;
+}
 
 // Reader thread: blocks on stdin and hands each message to the main thread
 // as an SDL user event. data1 is the message (nullptr on EOF or error), code
@@ -440,13 +491,13 @@ static void refill_atlas(struct renderer *r) {
         return;
     atlas_reset(&r->atlas);
     r->atlas_full = false;
-    for (size_t row = 0; row <= r->rows; row++)
+    for (size_t row = 0; row <= (size_t)title_row(r); row++)
         row_slots(r, row * r->cols);
     // Still full: more different glyphs on screen than slots. The rest
     // stay blank until the next refill.
     r->atlas_full = false;
     r->dirty_first = 0;
-    r->dirty_last = r->rows;
+    r->dirty_last = title_row(r);
     r->dirty = true;
 }
 
@@ -544,10 +595,14 @@ static void mark_row(struct renderer *r, int cells_row) {
 
 // --- The tab bar ---
 
-// Puts UTF-8 text in cells row 0 from col, styled like `look`, stopping
-// before `limit`. Returns the column after it. Widths come from wcwidth(3),
-// like a program would measure them.
-static int bar_text(struct renderer *r, int col, const char *text, struct cell look, int limit) {
+// Puts UTF-8 text in the cells row that starts at index `first` (a bar:
+// the tab bar's or the title bar's) from col, styled like `look`,
+// stopping before `limit`. Returns the column after it. Widths come from
+// wcwidth(3), like a program would measure them.
+static int row_text(struct renderer *r, size_t first, int col, const char *text, struct cell look,
+                    int limit) {
+    struct cell *cells = r->cells + first;
+    uint32_t *glyphs = r->glyphs + first;
     size_t len = strlen(text);
     for (size_t i = 0; i < len && col < limit;) {
         uint32_t cp = utf8_next((const uint8_t *)text, len, &i);
@@ -556,20 +611,25 @@ static int bar_text(struct renderer *r, int col, const char *text, struct cell l
             continue; // combining marks and controls: skip in the tab bar
         if (col + w > limit)
             break;
-        r->cells[col] = look;
-        r->glyphs[col] = cp;
+        cells[col] = look;
+        glyphs[col] = cp;
         if (w == 2) {
-            r->cells[col].attrs |= ATTR_WIDE;
-            r->cells[col + 1] = look;
-            r->cells[col + 1].attrs |= ATTR_SPACER;
-            r->glyphs[col + 1] = 0;
+            cells[col].attrs |= ATTR_WIDE;
+            cells[col + 1] = look;
+            cells[col + 1].attrs |= ATTR_SPACER;
+            glyphs[col + 1] = 0;
         }
-        find_slot(r, (size_t)col);
+        find_slot(r, first + (size_t)col);
         if (w == 2)
-            find_slot(r, (size_t)col + 1);
+            find_slot(r, first + (size_t)col + 1);
         col += w;
     }
     return col;
+}
+
+// row_text in the tab bar, cells row 0.
+static int bar_text(struct renderer *r, int col, const char *text, struct cell look, int limit) {
+    return row_text(r, 0, col, text, look, limit);
 }
 
 static int text_columns(const char *text) {
@@ -582,12 +642,17 @@ static int text_columns(const char *text) {
     return cols;
 }
 
-// Like bar_text, but if the text doesn't fit before `limit`, it ends in "…".
-static int bar_text_cut(struct renderer *r, int col, const char *text, struct cell look, int limit) {
+// Like row_text, but if the text doesn't fit before `limit`, it ends in "…".
+static int row_text_cut(struct renderer *r, size_t first, int col, const char *text, struct cell look,
+                        int limit) {
     if (col + text_columns(text) <= limit)
-        return bar_text(r, col, text, look, limit);
-    int end = bar_text(r, col, text, look, limit - 1);
-    return bar_text(r, end, "…", look, limit);
+        return row_text(r, first, col, text, look, limit);
+    int end = row_text(r, first, col, text, look, limit - 1);
+    return row_text(r, first, end, "…", look, limit);
+}
+
+static int bar_text_cut(struct renderer *r, int col, const char *text, struct cell look, int limit) {
+    return row_text_cut(r, 0, col, text, look, limit);
 }
 
 // The tab bar's colors (enum tab_color). Each comes from the config if it
@@ -871,6 +936,116 @@ static void build_tab_bar(struct renderer *r) {
     r->dirty = true;
 }
 
+// The title bar (book chapter 31), cells row rows + 1: the window's
+// title in the middle, and the minimize, maximize and close buttons at the
+// right end, drawn against the window's right edge like the tab bar's
+// status. Its color is the tab bar's; the title dims without the focus,
+// and the button under the pointer lights up (close in the theme's red).
+static void build_title_bar(struct renderer *r) {
+    size_t first = (size_t)title_row(r) * r->cols;
+    uint8_t colors[tab_color_count][3];
+    tab_colors(r, colors);
+    struct cell bar =
+        bar_cell(colors[TAB_COLOR_BAR], r->focused ? r->theme.fg : colors[TAB_COLOR_TEXT], 0);
+    for (int c = 0; c < r->cols; c++) {
+        r->cells[first + (size_t)c] = bar;
+        r->glyphs[first + (size_t)c] = ' ';
+    }
+
+    int buttons = title_button_count * title_button_w;
+    r->title_right = r->cols > buttons ? r->cols - buttons : 0;
+    bool maximized = r->window != nullptr && (SDL_GetWindowFlags(r->window) & SDL_WINDOW_MAXIMIZED);
+    static const uint32_t icons[title_button_count] = {sprite_minimize, sprite_maximize, sprite_close};
+    for (int b = 0; b < title_button_count; b++) {
+        struct cell look = bar;
+        memcpy(look.fg, r->theme.fg, 3);
+        if (b == r->title_hover && b == TITLE_CLOSE) {
+            memcpy(look.bg, r->theme.palette[1], 3);
+            memcpy(look.fg, r->theme.bg, 3);
+        } else if (b == r->title_hover) {
+            mix(colors[TAB_COLOR_BAR], r->theme.fg, 15, look.bg);
+        }
+        int col = r->title_right + b * title_button_w;
+        for (int c = col; c < col + title_button_w && c < r->cols; c++) {
+            r->cells[first + (size_t)c] = look;
+            r->glyphs[first + (size_t)c] = ' ';
+        }
+        if (col + 1 < r->cols)
+            r->glyphs[first + (size_t)col + 1] =
+                b == TITLE_MAXIMIZE && maximized ? sprite_restore : icons[b];
+    }
+
+    // The title centered in the window, unless that runs into the buttons:
+    // then against them, and cut short with "…" if it still doesn't fit.
+    // It never covers the logo.
+    int room = r->title_right - 2;
+    if (room > icon_cols(r)) {
+        int w = text_columns(r->title);
+        int start = (r->cols - w) / 2;
+        if (start + w > room)
+            start = room - w;
+        if (start < icon_cols(r))
+            start = icon_cols(r);
+        row_text_cut(r, first, start, r->title, bar, room + 1);
+    }
+    for (int c = 0; c < r->cols; c++)
+        find_slot(r, first + (size_t)c);
+    mark_row(r, title_row(r));
+    r->dirty = true;
+}
+
+// An area average: each pixel of the size x size result is the mean of
+// the source pixels under it. The source is premultiplied, so averaging
+// its channels is right, and edges don't darken. Returns nullptr when
+// out of memory.
+static uint8_t *shrink(const struct pixels *src, int size) {
+    size_t bytes;
+    if (size <= 0 || ckd_mul(&bytes, (size_t)size * (size_t)size, 4))
+        return nullptr;
+    uint8_t *out = malloc(bytes);
+    if (out == nullptr)
+        return nullptr;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            // The source rectangle: at least one pixel.
+            size_t x0 = (size_t)x * src->width / (size_t)size, x1 = (size_t)(x + 1) * src->width / (size_t)size;
+            size_t y0 = (size_t)y * src->height / (size_t)size, y1 = (size_t)(y + 1) * src->height / (size_t)size;
+            x1 = x1 > x0 ? x1 : x0 + 1;
+            y1 = y1 > y0 ? y1 : y0 + 1;
+            uint32_t sum[4] = {0};
+            for (size_t sy = y0; sy < y1; sy++)
+                for (size_t sx = x0; sx < x1; sx++)
+                    for (int c = 0; c < 4; c++)
+                        sum[c] += src->rgba[(sy * src->width + sx) * 4 + (size_t)c];
+            uint32_t n = (uint32_t)((x1 - x0) * (y1 - y0));
+            for (int c = 0; c < 4; c++)
+                out[((size_t)y * (size_t)size + (size_t)x) * 4 + (size_t)c] = (uint8_t)((sum[c] + n / 2) / n);
+        }
+    return out;
+}
+
+// The logo's texture, at the size the cells call for now. A new font or
+// screen scale changes it; otherwise it's made once. Without it (it
+// didn't decode, no memory) the bar just has no logo.
+static void update_title_icon(struct renderer *r) {
+    int size = icon_size(r->cell_h);
+    if (size == r->icon_size)
+        return;
+    if (r->icon_texture != 0)
+        renderer_backend.image_destroy(r->backend, r->icon_texture);
+    r->icon_texture = 0;
+    r->icon_size = size;
+    struct pixels logo;
+    if (!image_decode(IMAGE_PNG, 0, 0, logo_png, sizeof logo_png, &logo))
+        return;
+    uint8_t *rgba = shrink(&logo, size);
+    free(logo.rgba);
+    if (rgba == nullptr)
+        return;
+    r->icon_texture = renderer_backend.image_create(r->backend, (uint32_t)size, (uint32_t)size, rgba);
+    free(rgba);
+}
+
 // Keep a title's text, minus control characters.
 static void clean_text(const uint8_t *src, size_t len, char *dst, size_t size) {
     size_t n = 0;
@@ -907,7 +1082,7 @@ static void clean_text(const uint8_t *src, size_t len, char *dst, size_t size) {
 // Replace the cell mirror with a blank one of the given size.
 [[nodiscard]] static bool set_grid_size(struct renderer *r, uint16_t cols, uint16_t rows) {
     size_t n;
-    if (ckd_mul(&n, (size_t)cols, (size_t)rows + 1))
+    if (ckd_mul(&n, (size_t)cols, (size_t)rows + 2))
         return false;
     struct cell *cells = malloc(n * sizeof *cells);
     uint32_t *glyphs = calloc(n, sizeof *glyphs);
@@ -928,38 +1103,45 @@ static void clean_text(const uint8_t *src, size_t len, char *dst, size_t size) {
     r->cursor_row = r->cursor_row < rows ? r->cursor_row : rows - 1;
     r->cursor_col = r->cursor_col < cols ? r->cursor_col : cols - 1;
     r->dirty_first = 0;
-    r->dirty_last = rows;
+    r->dirty_last = rows + 1;
     // Placements are for a grid size: Elixir sends new ones with the
     // update for this size.
     r->placement_count = 0;
     build_tab_bar(r);
+    build_title_bar(r);
     return true;
 }
 
-// Where grid row 0 starts, in pixels from the window's top. The tab bar
-// sits on the window's edge and the grid against the bar, with no padding
-// on that side, so the tabs, the visualizer and the panes' borders all
-// reach. The padding is on the grid's far side only. The window's height
-// is rarely a whole number of cells (grid_for_pixels rounds down): the
-// pixels left over go to that far side too, under the grid with the bar
-// on top, above it with the bar at the bottom.
+// Where grid row 0 starts, in pixels from the window's top. The title
+// bar takes the window's top row. The tab bar sits on the window's edge
+// (or right under the title bar) and the grid against the bar, with no
+// padding on that side, so the tabs, the visualizer and the panes'
+// borders all reach. The padding is on the grid's far side only. The
+// window's height is rarely a whole number of cells (grid_for_pixels
+// rounds down): the pixels left over go to that far side too, under the
+// grid with the bar on top, above it with the bar at the bottom.
 static int grid_y(const struct renderer *r) {
     if (!r->tab_bar_bottom)
-        return r->cell_h;
-    // Never above the window's top, even when it's too small for one row.
-    return SDL_max(r->pixel_h - (r->rows + 1) * r->cell_h, 0);
+        return title_h(r) + r->cell_h;
+    // Never above the title bar, even when it's too small for one row.
+    return SDL_max(r->pixel_h - (r->rows + 1) * r->cell_h, title_h(r));
 }
 
-// Where the tab bar starts: the window's top, or right under the grid.
+// Where the tab bar starts: under the title bar, or right under the grid.
 static int bar_y(const struct renderer *r) {
-    return r->tab_bar_bottom ? grid_y(r) + r->rows * r->cell_h : 0;
+    return r->tab_bar_bottom ? grid_y(r) + r->rows * r->cell_h : title_h(r);
 }
 
-// How many cells fit in a drawable of w x h pixels, beside the tab bar:
-// padding on both sides across, on the far side from the bar down.
+// Rows of cells beside the grid's: the tab bar, and the title bar.
+static int extra_rows(const struct renderer *r) {
+    return r->title_bar ? 2 : 1;
+}
+
+// How many cells fit in a drawable of w x h pixels, beside the bars:
+// padding on both sides across, on the far side from the tab bar down.
 static void grid_for_pixels(const struct renderer *r, int w, int h, uint16_t *cols, uint16_t *rows) {
     int c = (w - 2 * r->padding) / r->cell_w;
-    int n = (h - r->padding) / r->cell_h - 1;
+    int n = (h - r->padding) / r->cell_h - extra_rows(r);
     *cols = (uint16_t)SDL_clamp(c, 1, max_grid);
     *rows = (uint16_t)SDL_clamp(n, 1, max_grid);
 }
@@ -1075,7 +1257,8 @@ static void set_minimum_size(struct renderer *r) {
     float density = SDL_GetWindowPixelDensity(r->window);
     if (density <= 0)
         density = 1;
-    int w = min_cols * r->cell_w + 2 * r->padding, h = (min_rows + 1) * r->cell_h + r->padding;
+    int w = min_cols * r->cell_w + 2 * r->padding,
+        h = (min_rows + extra_rows(r)) * r->cell_h + r->padding;
     SDL_SetWindowMinimumSize(r->window, (int)((float)w / density), (int)((float)h / density));
 }
 
@@ -1317,7 +1500,11 @@ static void read_placements(struct renderer *r, struct reader *rd) {
         size_t n = rd.left < sizeof title - 1 ? rd.left : sizeof title - 1;
         memcpy(title, rd.p, n);
         title[n] = '\0';
+        // The desktop's copy, for the taskbar and the window switcher, and
+        // ours, for the title bar.
         SDL_SetWindowTitle(r->window, title);
+        clean_text(rd.p, n, r->title, sizeof r->title);
+        build_title_bar(r);
         return true;
     }
     case MSG_THEME:
@@ -1325,6 +1512,7 @@ static void read_placements(struct renderer *r, struct reader *rd) {
         if (!read_theme(&rd, &r->theme))
             return false;
         build_tab_bar(r);
+        build_title_bar(r);
         return true;
     case MSG_STATUS: {
         uint8_t style;
@@ -1401,6 +1589,7 @@ static void read_placements(struct renderer *r, struct reader *rd) {
         r->tab_colors_set = set;
         memcpy(r->tab_colors, colors, sizeof r->tab_colors);
         build_tab_bar(r);
+        build_title_bar(r);
         return true;
     }
     case MSG_HALO: {
@@ -1646,7 +1835,10 @@ static void draw(struct renderer *r) {
     size_t cursor = grid_index(r, r->cursor_row, r->cursor_col);
     struct frame frame = {
         .cols = r->cols,
-        .rows = (uint16_t)(r->rows + 1),
+        // The title bar is the last row: leaving it out hides it.
+        .rows = (uint16_t)(r->rows + extra_rows(r)),
+        .title = r->title_bar,
+        .title_right = r->title_right,
         .cells = r->cells,
         .dirty_first = r->dirty_first,
         .dirty_last = r->dirty_last,
@@ -1661,8 +1853,9 @@ static void draw(struct renderer *r) {
         .bar_right = r->bar_right,
         .cursor_wide = (r->cells[cursor].attrs & ATTR_WIDE) != 0 && r->cursor_col + 1 < r->cols,
         .origin_x = r->padding,
-        // Where the first row on screen goes: the bar on top, or grid row 0.
-        .origin_y = r->tab_bar_bottom ? grid_y(r) : 0,
+        // Where the first row under the title bar goes: the tab bar, or
+        // grid row 0.
+        .origin_y = r->tab_bar_bottom ? grid_y(r) : title_h(r),
     };
     memcpy(frame.cursor_rgb, r->theme.cursor, 3);
     uint8_t tab[tab_color_count][3];
@@ -1671,9 +1864,11 @@ static void draw(struct renderer *r) {
     // The bar's band, across the whole width, so the padding and the
     // leftover columns beside the bar take its color. The tabs stay on
     // the grid's columns.
-    memcpy(frame.strip_rgb, tab[TAB_COLOR_BAR], 3);
-    frame.strip_y = bar_y(r);
-    frame.strip_h = r->cell_h;
+    memcpy(frame.strips[0].rgb, tab[TAB_COLOR_BAR], 3);
+    frame.strips[0].y = bar_y(r);
+    frame.strips[0].h = r->cell_h;
+    memcpy(frame.strips[1].rgb, tab[TAB_COLOR_BAR], 3);
+    frame.strips[1].h = title_h(r);
     // The halo is the padding around the grid, lit up for a moment.
     memcpy(frame.clear_rgb, halo_on(r) ? r->halo_rgb : r->theme.bg, 3);
 
@@ -1691,6 +1886,20 @@ static void draw(struct renderer *r) {
         frame.below_count = below;
         frame.above = draws + below;
         frame.above_count = above;
+    }
+    if (r->title_bar)
+        update_title_icon(r);
+    if (r->title_bar && r->icon_texture != 0) {
+        float size = (float)r->icon_size;
+        frame.title_icon = (struct image_draw){
+            .image = r->icon_texture,
+            .x = (float)icon_x(r),
+            .y = (float)((title_h(r) - r->icon_size) / 2),
+            .w = size,
+            .h = size,
+            .u1 = 1,
+            .v1 = 1,
+        };
     }
     frame.clip_x = r->padding;
     frame.clip_y = grid_y(r);
@@ -1749,14 +1958,19 @@ static void draw(struct renderer *r) {
     return true;
 }
 
-// The cell under a point in the window: cells row 0 is the tab bar. SDL
-// gives mouse positions in window coordinates; on a HiDPI screen a window
-// coordinate is several pixels.
+// The cell under a point in the window: cells row 0 is the tab bar, and
+// -1 the title bar. SDL gives mouse positions in window coordinates; on a
+// HiDPI screen a window coordinate is several pixels.
 static void cell_at(const struct renderer *r, float x, float y, int *col, int *cells_row) {
     float density = SDL_GetWindowPixelDensity(r->window);
     if (density <= 0)
         density = 1;
     int px = (int)(x * density), py = (int)(y * density);
+    if (py < title_h(r)) {
+        *col = SDL_clamp(px / r->cell_w, 0, r->cols - 1);
+        *cells_row = -1;
+        return;
+    }
     // The bar is mirror row 0, wherever it's drawn (bar_y). Its tabs start
     // at the window's left edge, without the padding (the vertex shader
     // moves them); only the tabs take clicks. Anywhere else, even in the
@@ -1780,6 +1994,76 @@ static bool protocol_button(uint8_t sdl_button, uint8_t *out) {
     return true;
 }
 
+// The title bar's button at a column of it, if any. Its columns start at
+// the window's left edge, like the tab bar's (the vertex shader moves
+// them), but the buttons end at the right edge: count those from there.
+static enum title_button title_button_at(const struct renderer *r, float x) {
+    float density = SDL_GetWindowPixelDensity(r->window);
+    int w;
+    if (density <= 0 || !SDL_GetWindowSizeInPixels(r->window, &w, nullptr))
+        return TITLE_NONE;
+    int from_right = (w - (int)(x * density)) / r->cell_w; // whole columns to the right edge
+    int b = title_button_count - 1 - from_right / title_button_w;
+    return b >= 0 && b < title_button_count ? (enum title_button)b : TITLE_NONE;
+}
+
+static void set_title_hover(struct renderer *r, enum title_button b) {
+    if (b == r->title_hover)
+        return;
+    r->title_hover = b;
+    build_title_bar(r);
+}
+
+// A button was clicked: pressed and released on it.
+static void click_title_button(struct renderer *r, enum title_button b) {
+    switch (b) {
+    case TITLE_MINIMIZE:
+        // Not every desktop minimizes (niri has nowhere to put the window).
+        if (!SDL_MinimizeWindow(r->window))
+            SDL_Log("renderer: can't minimize: %s", SDL_GetError());
+        break;
+    case TITLE_MAXIMIZE:
+        if (SDL_GetWindowFlags(r->window) & SDL_WINDOW_MAXIMIZED)
+            (void)SDL_RestoreWindow(r->window);
+        else
+            (void)SDL_MaximizeWindow(r->window);
+        break;
+    case TITLE_CLOSE: {
+        // The same as the desktop's own close: the event loop quits on it.
+        SDL_Event quit = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED};
+        quit.window.windowID = SDL_GetWindowID(r->window);
+        (void)SDL_PushEvent(&quit);
+        break;
+    }
+    case TITLE_NONE:
+    case title_button_count:
+        break;
+    }
+}
+
+// The title bar's mouse: buttons light up under the pointer and act when
+// a left click starts and ends on them. Pressing anywhere else in the bar
+// never reaches here: the hit test (window_hit_test) made it a move.
+static void title_bar_mouse(struct renderer *r, const SDL_Event *ev) {
+    switch (ev->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        set_title_hover(r, title_button_at(r, ev->motion.x));
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (ev->button.button == SDL_BUTTON_LEFT)
+            r->title_pressed = title_button_at(r, ev->button.x);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (ev->button.button == SDL_BUTTON_LEFT && r->title_pressed != TITLE_NONE &&
+            r->title_pressed == title_button_at(r, ev->button.x))
+            click_title_button(r, r->title_pressed);
+        r->title_pressed = TITLE_NONE;
+        break;
+    default:
+        break;
+    }
+}
+
 static void click_tab_bar(const struct renderer *r, int col) {
     for (int i = 0; i < r->tab_count; i++)
         if (col >= r->tabs[i].start && col < r->tabs[i].end) {
@@ -1792,24 +2076,41 @@ static void click_tab_bar(const struct renderer *r, int col) {
 // asked, or uses them to select and scroll. Motion is sent only when the
 // pointer enters a new cell, so moving within one cell costs nothing. A
 // click on the tab bar switches tabs instead; a drag that started below
-// it and wanders up there counts as the top row (so a selection can reach
-// it).
+// it (or the title bar) counts as the top row (so a selection can reach
+// it). The title bar's own clicks are title_bar_mouse's.
 static void handle_mouse(struct renderer *r, const SDL_Event *ev) {
     int col, cells_row;
     uint8_t button;
+    if (ev->type != SDL_EVENT_MOUSE_WHEEL) {
+        float x = ev->type == SDL_EVENT_MOUSE_MOTION ? ev->motion.x : ev->button.x;
+        float y = ev->type == SDL_EVENT_MOUSE_MOTION ? ev->motion.y : ev->button.y;
+        cell_at(r, x, y, &col, &cells_row);
+        bool in_title = cells_row < 0;
+        if (in_title && (r->buttons_held == 0 || r->title_pressed != TITLE_NONE)) {
+            title_bar_mouse(r, ev);
+            return;
+        }
+        set_title_hover(r, TITLE_NONE);
+        if (ev->type == SDL_EVENT_MOUSE_BUTTON_UP && ev->button.button == SDL_BUTTON_LEFT)
+            r->title_pressed = TITLE_NONE;
+    }
     switch (ev->type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         if (!protocol_button(ev->button.button, &button))
             return;
         cell_at(r, ev->button.x, ev->button.y, &col, &cells_row);
+        cells_row = cells_row < 0 ? 0 : cells_row; // a drag up into the title bar
         bool down = ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         if (cells_row == 0 && down) {
             if (button == 0)
                 click_tab_bar(r, col);
             return;
         }
-        if (cells_row == 0 && !(r->buttons_held & (1u << button)))
+        // A release with no press: the press was on the tab bar, or became
+        // a move or a resize of the window (window_hit_test), and SDL kept
+        // it.
+        if (!down && !(r->buttons_held & (1u << button)))
             return;
         if (down)
             r->buttons_held |= (uint8_t)(1u << button);
@@ -1822,6 +2123,7 @@ static void handle_mouse(struct renderer *r, const SDL_Event *ev) {
     }
     case SDL_EVENT_MOUSE_MOTION:
         cell_at(r, ev->motion.x, ev->motion.y, &col, &cells_row);
+        cells_row = cells_row < 0 ? 0 : cells_row;
         if ((cells_row == 0 && r->buttons_held == 0) ||
             (col == r->mouse_col && cells_row == r->mouse_row))
             return;
@@ -1838,7 +2140,7 @@ static void handle_mouse(struct renderer *r, const SDL_Event *ev) {
         if (ev->wheel.y == 0)
             return;
         cell_at(r, ev->wheel.mouse_x, ev->wheel.mouse_y, &col, &cells_row);
-        if (cells_row == 0)
+        if (cells_row <= 0)
             return;
         send_mouse(MOUSE_WHEEL, ev->wheel.y > 0 ? 0 : 1, col, cells_row - 1, 1);
         break;
@@ -1847,6 +2149,65 @@ static void handle_mouse(struct renderer *r, const SDL_Event *ev) {
     }
     r->mouse_col = col;
     r->mouse_row = cells_row;
+}
+
+// The title bar comes and goes with fullscreen: the grid gets its row or
+// gives it back.
+[[nodiscard]] static bool show_title_bar(struct renderer *r, bool on) {
+    if (on == r->title_bar)
+        return true;
+    r->title_bar = on;
+    r->title_hover = r->title_pressed = TITLE_NONE;
+    set_minimum_size(r);
+    int w, h;
+    if (!SDL_GetWindowSizeInPixels(r->window, &w, &h))
+        return true; // no size to fit: the next resize will do it
+    r->cols = 0; // a new grid even if the window's size didn't change
+    return on_pixel_size(r, w, h);
+}
+
+// What the desktop should do with a left press at a point, in window
+// coordinates. SDL asks on every pointer motion, keeps the answer, and
+// on a press acts on it itself (book chapter 31): DRAGGABLE starts a move
+// (xdg_toplevel_move on Wayland, _NET_WM_MOVERESIZE on X11), RESIZE_* a
+// resize from that edge, and the press never reaches the event loop.
+// NORMAL is an ordinary click, for us. The window has no frame, so its
+// edges are the only place to grab for a resize.
+static SDL_HitTestResult window_hit_test(SDL_Window *window, const SDL_Point *point, void *data) {
+    struct renderer *r = data;
+    SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if (flags & SDL_WINDOW_FULLSCREEN)
+        return SDL_HITTEST_NORMAL;
+    int w, h;
+    if (!(flags & SDL_WINDOW_MAXIMIZED) && SDL_GetWindowSize(window, &w, &h)) {
+        constexpr int edge = 5; // window coordinates
+        bool left = point->x < edge, right = point->x >= w - edge;
+        bool top = point->y < edge, bottom = point->y >= h - edge;
+        if (top && left)
+            return SDL_HITTEST_RESIZE_TOPLEFT;
+        if (top && right)
+            return SDL_HITTEST_RESIZE_TOPRIGHT;
+        if (bottom && left)
+            return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+        if (bottom && right)
+            return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+        if (top)
+            return SDL_HITTEST_RESIZE_TOP;
+        if (bottom)
+            return SDL_HITTEST_RESIZE_BOTTOM;
+        if (left)
+            return SDL_HITTEST_RESIZE_LEFT;
+        if (right)
+            return SDL_HITTEST_RESIZE_RIGHT;
+    }
+    float density = SDL_GetWindowPixelDensity(window);
+    if (density <= 0)
+        density = 1;
+    // The title bar moves the window, except on its buttons.
+    if ((float)point->y * density < (float)title_h(r) &&
+        title_button_at(r, (float)point->x) == TITLE_NONE)
+        return SDL_HITTEST_DRAGGABLE;
+    return SDL_HITTEST_NORMAL;
 }
 
 // Ctrl+Shift+V and Shift+Insert paste the clipboard instead of being keys.
@@ -1946,9 +2307,24 @@ static bool is_paste(SDL_Keycode key, SDL_Keymod mod) {
     case SDL_EVENT_WINDOW_EXPOSED:
         r->dirty = true;
         break;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        if (!show_title_bar(r, ev->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)) {
+            *status = 1;
+            return false;
+        }
+        break;
+    case SDL_EVENT_WINDOW_MAXIMIZED:
+    case SDL_EVENT_WINDOW_RESTORED:
+        build_title_bar(r); // maximize's icon becomes restore's, and back
+        break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        set_title_hover(r, TITLE_NONE);
+        break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         r->focused = ev->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        build_title_bar(r); // the title dims without the focus
         restart_blink(r);
         if (!r->demo)
             send_focus(r->focused);
@@ -2048,6 +2424,10 @@ int main(int argc, char *argv[]) {
         .dirty_last = -1,
         .mouse_col = -1,
         .mouse_row = -1,
+        .title_bar = true,
+        .title = "guiltty",
+        .title_hover = TITLE_NONE,
+        .title_pressed = TITLE_NONE,
     };
     // If Elixir goes away, writes to stdout fail with EPIPE instead of
     // killing us with SIGPIPE.
@@ -2110,7 +2490,7 @@ int main(int argc, char *argv[]) {
 
     int width, height;
     if (ckd_mul(&width, (int)r.cols, r.cell_w) || ckd_add(&width, width, 2 * r.padding) ||
-        ckd_mul(&height, (int)r.rows + 1, r.cell_h) || ckd_add(&height, height, r.padding))
+        ckd_mul(&height, (int)r.rows + extra_rows(&r), r.cell_h) || ckd_add(&height, height, r.padding))
         goto out_font;
     if (!renderer_backend.configure())
         goto out_font;
@@ -2118,15 +2498,20 @@ int main(int argc, char *argv[]) {
     // of being scaled up blurry. TRANSPARENT: a window with an alpha
     // channel, which the compositor blends with what's behind it. It can
     // only be chosen now, so a later change of opacity needs a new window.
+    // BORDERLESS: no title bar or frame from the desktop (on Wayland, no
+    // libdecor either): guiltty draws its own (book chapter 31).
     r.transparent = r.opacity < 100;
     r.window = SDL_CreateWindow("guiltty", width, height,
                                 renderer_backend.window_flags | SDL_WINDOW_RESIZABLE |
-                                    SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                    SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS |
                                     (r.transparent ? SDL_WINDOW_TRANSPARENT : 0));
     if (r.window == nullptr) {
         fprintf(stderr, "renderer: SDL_CreateWindow: %s\n", SDL_GetError());
         goto out_font;
     }
+    // Moving and resizing: SDL asks window_hit_test where a press landed.
+    if (!SDL_SetWindowHitTest(r.window, window_hit_test, &r))
+        SDL_Log("renderer: no title bar dragging: %s", SDL_GetError());
     // We asked for pixels, but SDL sizes windows in window coordinates.
     float density = SDL_GetWindowPixelDensity(r.window);
     if (density > 1.0f)

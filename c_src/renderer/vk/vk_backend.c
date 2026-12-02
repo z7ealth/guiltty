@@ -56,12 +56,14 @@ struct push {
     int32_t pass;
     int32_t cols, atlas_cols, cursor, cursor2;
     int32_t rows, first_row_last, underline_y, strike_y;
-    int32_t line_thickness, cursor_shape, pad, bar_right;
+    int32_t line_thickness, cursor_shape, title, bar_right;
     float cursor_color[4];
     float accent[4];
+    int32_t title_right;
 };
-static_assert(sizeof(struct push) == 112 && offsetof(struct push, bar_right) == 76 &&
-              offsetof(struct push, cursor_color) == 80);
+// 116 bytes: within the 128 every Vulkan device must allow.
+static_assert(sizeof(struct push) == 116 && offsetof(struct push, bar_right) == 76 &&
+              offsetof(struct push, cursor_color) == 80 && offsetof(struct push, title_right) == 112);
 
 // The image pipeline's push constants (shaders/image.vert's `Image`
 // block). Same pipeline layout as the cells: it fits in their range.
@@ -1025,14 +1027,15 @@ static void vk_image_destroy(void *state, uint32_t image) {
     free_texture(vk, &vk->textures[image - 1]);
 }
 
-static void record_images(struct vk *vk, VkCommandBuffer cmd, const struct frame *frame,
+// Records images, each cut to `clip` (x, y, w, h, in window pixels from
+// the top left).
+static void record_images(struct vk *vk, VkCommandBuffer cmd, const int clip[4],
                           const struct image_draw *list, size_t count) {
     if (count == 0)
         return;
-    VkRect2D clip = {{frame->clip_x < 0 ? 0 : frame->clip_x, frame->clip_y < 0 ? 0 : frame->clip_y},
-                     {(uint32_t)(frame->clip_w < 0 ? 0 : frame->clip_w),
-                      (uint32_t)(frame->clip_h < 0 ? 0 : frame->clip_h)}};
-    vkCmdSetScissor(cmd, 0, 1, &clip);
+    VkRect2D scissor = {{clip[0] < 0 ? 0 : clip[0], clip[1] < 0 ? 0 : clip[1]},
+                        {(uint32_t)(clip[2] < 0 ? 0 : clip[2]), (uint32_t)(clip[3] < 0 ? 0 : clip[3])}};
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->images_pipeline);
     const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     for (size_t i = 0; i < count; i++) {
@@ -1206,6 +1209,8 @@ static void fill_push(const struct vk *vk, const struct frame *frame, struct pus
         .rows = frame->rows,
         .first_row_last = frame->first_row_last ? 1 : 0,
         .bar_right = frame->bar_right,
+        .title = frame->title ? 1 : 0,
+        .title_right = frame->title_right,
         // Underline just below the baseline; strikethrough through the
         // middle of lowercase letters. As in the GL backend.
         .underline_y = vk->baseline + 1,
@@ -1335,17 +1340,19 @@ static void vk_draw_frame(void *state, const struct frame *frame) {
     VkRect2D scissor = {{0, 0}, vk->extent};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    // The bar's band: a clear of just that rectangle, inside the render
-    // pass (vkCmdClearAttachments). Opaque, like the bar's cells.
+    // The bars' bands: each a clear of just that rectangle, inside the
+    // render pass (vkCmdClearAttachments). Opaque, like the bars' cells.
     int extent_h = (int)vk->extent.height;
-    int strip_y = SDL_clamp(frame->strip_y, 0, extent_h);
-    int strip_h = SDL_clamp(frame->strip_h, 0, extent_h - strip_y);
-    if (strip_h > 0) {
+    for (size_t i = 0; i < sizeof frame->strips / sizeof frame->strips[0]; i++) {
+        const struct strip *strip = &frame->strips[i];
+        int strip_y = SDL_clamp(strip->y, 0, extent_h);
+        int strip_h = SDL_clamp(strip->h, 0, extent_h - strip_y);
+        if (strip_h == 0)
+            continue;
         VkClearAttachment band = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .colorAttachment = 0,
-            .clearValue.color.float32 = {unit(frame->strip_rgb[0]), unit(frame->strip_rgb[1]),
-                                         unit(frame->strip_rgb[2]), 1},
+            .clearValue.color.float32 = {unit(strip->rgb[0]), unit(strip->rgb[1]), unit(strip->rgb[2]), 1},
         };
         VkClearRect rect = {
             .rect = {{0, strip_y}, {vk->extent.width, (uint32_t)strip_h}},
@@ -1366,12 +1373,16 @@ static void vk_draw_frame(void *state, const struct frame *frame) {
     vkCmdDraw(cmd, 4, (uint32_t)ncells, 0, 0);
     // Images under the text (z < 0), over the backgrounds. They overwrite
     // the push constants: the glyph pass pushes its own again below.
-    record_images(vk, cmd, frame, frame->below, frame->below_count);
+    const int grid[4] = {frame->clip_x, frame->clip_y, frame->clip_w, frame->clip_h};
+    record_images(vk, cmd, grid, frame->below, frame->below_count);
     push.pass = 1;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->glyphs);
     vkCmdPushConstants(cmd, vk->layout, stages, 0, sizeof push, &push);
     vkCmdDraw(cmd, 4, (uint32_t)ncells, 0, 0);
-    record_images(vk, cmd, frame, frame->above, frame->above_count);
+    record_images(vk, cmd, grid, frame->above, frame->above_count);
+    // The title bar's logo, last.
+    const int window[4] = {0, 0, (int)vk->extent.width, (int)vk->extent.height};
+    record_images(vk, cmd, window, &frame->title_icon, frame->title_icon.image != 0);
     vkCmdEndRendering(cmd);
 
     if (capture)

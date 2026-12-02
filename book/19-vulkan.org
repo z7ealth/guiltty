@@ -104,21 +104,23 @@ three changes:
 - =gl_VertexIndex= / =gl_InstanceIndex= instead of =gl_VertexID= /
   =gl_InstanceID=;
 - the uniforms become one block of /push constants/
-  ([[file:../c_src/renderer/vk/shaders/frame.glsl][frame.glsl]]): 112 bytes recorded straight into the command buffer
+  ([[file:../c_src/renderer/vk/shaders/frame.glsl][frame.glsl]]): 116 bytes recorded straight into the command buffer
   with each draw. No uniform buffer and no descriptor needed. Vulkan
   promises at least 128 bytes of them.
 
 #+begin_example
-  struct push (C) == layout(push_constant, std430) Frame (GLSL), 112 bytes
+  struct push (C) == layout(push_constant, std430) Frame (GLSL), 116 bytes
    0 viewport.xy   8 origin.xy  16 cell.xy  24 opacity  28 pass
   32 cols  36 atlas_cols  40 cursor  44 cursor2  48 rows  52 first_row_last
-  56 underline_y  60 strike_y  64 line_thickness  68 cursor_shape  72 (pad)
-  80 cursor_color.rgba        96 accent.rgba
+  56 underline_y  60 strike_y  64 line_thickness  68 cursor_shape  72 title
+  76 bar_right   80 cursor_color.rgba   96 accent.rgba   112 title_right
 #+end_example
 
-=static_assert(sizeof(struct push) == 112 && offsetof(..., cursor_color) == 80)=
-pins the C side. A =vec4= in std430 starts on a 16-byte boundary, which is
-why there's a gap at 72.
+=static_assert(sizeof(struct push) == 116 && offsetof(..., cursor_color) == 80 ...)=
+pins the C side. A =vec4= in std430 starts on a 16-byte boundary, so the
+ints before =cursor_color= must end exactly at 80. =title= (chapter 31)
+took the 4 bytes at 72 that used to be padding; =title_right= had no
+room left there, so it goes after the last =vec4=.
 
 The cells go in as an /instanced/ vertex buffer: one =struct cell= (12
 bytes) per instance, four vertices per instance as a triangle strip,
@@ -311,7 +313,8 @@ tagged =:vulkan= are skipped on machines where =vulkaninfo= fails.
    before falling back?
 5. A glyph shows up for the first time. List what happens between the
    atlas bitmap on the CPU and the shader sampling it.
-6. Why is there a 4-byte gap at offset 72 of the push constants?
+6. Why does =title_right= sit at offset 112, after =accent=, and not
+   next to =bar_right=?
 
 ** Answers
 :PROPERTIES:
@@ -337,5 +340,8 @@ tagged =:vulkan= are skipped on machines where =vulkaninfo= fails.
    =TRANSFER_DST=, the buffer-to-image copy and a barrier back to
    =SHADER_READ_ONLY=; the next frame samples it through the descriptor
    set's combined image sampler.
-6. =cursor_color= is a =vec4=, and std430 aligns a =vec4= to 16 bytes:
-   after =cursor_shape= ends at 72, the next 16-byte boundary is 80.
+6. =cursor_color= is a =vec4=, and std430 aligns a =vec4= to 16 bytes,
+   so the ints before it must end exactly at 80, and they already do
+   (=title= at 72, =bar_right= at 76). One more int there would push
+   both =vec4=s 16 bytes on. At the end it costs 4 bytes: 116, under the
+   128 every device allows.

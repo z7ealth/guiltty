@@ -50,7 +50,9 @@ AUDIO = $(PRIV)/guiltty_audio
 AUDIO_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags libpipewire-0.3))
 
 RENDERER_CORE = $(wildcard c_src/renderer/core/*.c)
-RENDERER_HEADERS = $(wildcard c_src/renderer/core/*.h)
+# What the renderers' code includes: its headers, and the logo main.c
+# bakes in with #embed (the title bar's, book chapter 31).
+RENDERER_HEADERS = $(wildcard c_src/renderer/core/*.h) priv/icons/guiltty-256.png
 RENDERER_DEPS = sdl3 freetype2 fontconfig harfbuzz libpng
 RENDERER_CFLAGS = $(shell pkg-config --cflags $(RENDERER_DEPS))
 RENDERER_LIBS = $(shell pkg-config --libs $(RENDERER_DEPS))

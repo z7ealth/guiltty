@@ -10,6 +10,20 @@ the tab bar instead of ignoring them.
 
 ## Unreleased
 
+### Added
+- guiltty draws its own title bar, the same on every desktop: the
+  window's title in the middle and minimize, maximize and close buttons
+  at the right, in the theme's colors. Drag it to move the window, and
+  drag the window's edges to resize it. It hides in fullscreen. Double
+  clicking it doesn't maximize: use the maximize button. guiltty's logo
+  sits at its left.
+
+### Changed
+- Windows have no title bar or frame from the desktop any more (on
+  GNOME and KDE too), since guiltty draws its own. A new window is one
+  row taller, for the title bar, and its grid is still `columns` x
+  `rows`.
+
 ### Fixed
 - On Wayland compositors without the `wp_fifo_v1` protocol (niri,
   Sway), guiltty opened as an X11 window through XWayland, with

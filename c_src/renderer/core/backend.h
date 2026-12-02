@@ -89,12 +89,20 @@ struct frame {
     // left edge; the ones from it on (the visualizer, the status) end at
     // its right edge. Past cols when there are none of those.
     int bar_right;
-    // A band across the whole width, strip_y to strip_y + strip_h (window
-    // pixels from the top; strip_h 0 = none), filled with strip_rgb before
-    // the cells: the bar's color reaching the window's sides, so the
-    // padding doesn't show beside the bar.
-    int strip_y, strip_h;
-    uint8_t strip_rgb[3];
+    // Bands across the whole width, y to y + h (window pixels from the
+    // top; h 0 = none), filled with rgb before the cells: the tab bar's
+    // and the title bar's colors reaching the window's sides, so the
+    // padding doesn't show beside them.
+    struct strip {
+        int y, h;
+        uint8_t rgb[3];
+    } strips[2];
+    // The last row of cells is guiltty's title bar (book chapter 31),
+    // drawn at the window's top, above origin_y; rows counts it. Like the
+    // tab bar's, its cells before title_right start at the window's left
+    // edge and the rest (the buttons) end at its right edge.
+    bool title;
+    int title_right;
     uint8_t cursor_rgb[3];
     uint8_t clear_rgb[3]; // the padding around the grid
     int origin_x, origin_y; // where the first row on screen starts, in pixels
@@ -107,6 +115,9 @@ struct frame {
     const struct image_draw *above;
     size_t above_count;
     int clip_x, clip_y, clip_w, clip_h;
+    // guiltty's logo at the left of the title bar, drawn last, anywhere
+    // in the window (image 0: none, in fullscreen).
+    struct image_draw title_icon;
 };
 
 // Callers must check every bool and pointer result ([[nodiscard]] can't be

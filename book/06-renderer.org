@@ -141,18 +141,24 @@ grid's far side too, with the padding: under the last row with the bar
 on top, as in most terminals; above the first row with the bar at the
 bottom, since there the grid hangs from the bar.
 
-=grid_y= in the core says where grid row 0 starts: one cell down with
-the bar on top, the window's height minus the grid and the bar with the
-bar at the bottom. Everything that places things on the grid works from
+Since chapter 31 the mirror has one more row, at its end: guiltty's own
+title bar, drawn at the window's very top, above the tab bar when that's
+on top too. Everything here moves down by its height (=title_h=, one
+cell, or 0 in fullscreen).
+
+=grid_y= in the core says where grid row 0 starts: two cells down (the
+title bar, then the tab bar) with the bar on top, the window's height
+minus the grid and the bar with the bar at the bottom. Everything that places things on the grid works from
 it: the frame's =origin_y= (where the vertex shader starts its rows),
 images, the clip rectangle, the input method's cursor box and =cell_at=.
-=bar_y= is just the other end: 0, or right under the grid.
+=bar_y= is just the other end: right under the title bar, or right
+under the grid.
 
 The bar has as many columns as the grid, so the window's sides would
 show as background around it: the padding on the left, the padding and
 the leftover columns on the right. Before the cells, the backend fills
 a *band* across the whole window, one cell tall, in the bar's color
-(=strip_y=, =strip_h=, =strip_rgb= in the frame). GL clears just that
+(=strips[0]= in the frame; =strips[1]= is the title bar's). GL clears just that
 rectangle with the scissor test on; Vulkan uses =vkCmdClearAttachments=
 inside the render pass. And the bar's ends go to the window's sides:
 

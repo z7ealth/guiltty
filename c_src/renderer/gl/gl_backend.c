@@ -109,7 +109,7 @@ struct gl {
     struct {
         GLint viewport, origin, cell, cols, atlas_cols, cursor, cursor2, pass, atlas,
             cursor_color, underline_y, strike_y, line_thickness, cursor_shape, accent, opacity,
-            rows, first_row_last, bar_right;
+            rows, first_row_last, bar_right, title, title_right;
     } u; // uniform locations
 };
 
@@ -197,6 +197,8 @@ struct gl {
     LOC(rows, "u_rows");
     LOC(first_row_last, "u_first_row_last");
     LOC(bar_right, "u_bar_right");
+    LOC(title, "u_title");
+    LOC(title_right, "u_title_right");
 #undef LOC
     return true;
 }
@@ -365,7 +367,9 @@ static void gl_image_destroy(void *state, uint32_t image) {
     gl->textures[image - 1] = 0;
 }
 
-static void draw_images(struct gl *gl, const struct frame *frame, const struct image_draw *list, size_t count) {
+// Draws images, each cut to the clip rectangle (x, y, w, h, in window
+// pixels from the top left).
+static void draw_images(struct gl *gl, const int clip[4], const struct image_draw *list, size_t count) {
     if (count == 0)
         return;
     struct gl_funcs *f = &gl->f;
@@ -377,9 +381,9 @@ static void draw_images(struct gl *gl, const struct frame *frame, const struct i
     // Premultiplied pixels: "over" is one, one minus source alpha.
     f->Enable(GL_BLEND);
     f->BlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    // Only the grid: GL counts scissor rows from the bottom.
+    // GL counts scissor rows from the bottom.
     f->Enable(GL_SCISSOR_TEST);
-    f->Scissor(frame->clip_x, gl->height - frame->clip_y - frame->clip_h, frame->clip_w, frame->clip_h);
+    f->Scissor(clip[0], gl->height - clip[1] - clip[3], clip[2], clip[3]);
     for (size_t i = 0; i < count; i++) {
         const struct image_draw *d = &list[i];
         if (d->image == 0 || d->image > gl->texture_cap || gl->textures[d->image - 1] == 0)
@@ -410,14 +414,17 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->ClearColor(unit(frame->clear_rgb[0]) * a, unit(frame->clear_rgb[1]) * a,
                   unit(frame->clear_rgb[2]) * a, a);
     f->Clear(GL_COLOR_BUFFER_BIT);
-    // The bar's band, a clear limited by the scissor box: GL counts its
-    // rows from the bottom. Opaque, like the bar's cells.
-    int strip_y = SDL_clamp(frame->strip_y, 0, gl->height);
-    int strip_h = SDL_clamp(frame->strip_h, 0, gl->height - strip_y);
-    if (strip_h > 0) {
+    // The bars' bands, each a clear limited by the scissor box: GL counts
+    // its rows from the bottom. Opaque, like the bars' cells.
+    for (size_t i = 0; i < sizeof frame->strips / sizeof frame->strips[0]; i++) {
+        const struct strip *band = &frame->strips[i];
+        int strip_y = SDL_clamp(band->y, 0, gl->height);
+        int strip_h = SDL_clamp(band->h, 0, gl->height - strip_y);
+        if (strip_h == 0)
+            continue;
         f->Enable(GL_SCISSOR_TEST);
         f->Scissor(0, gl->height - strip_y - strip_h, gl->width, strip_h);
-        f->ClearColor(unit(frame->strip_rgb[0]), unit(frame->strip_rgb[1]), unit(frame->strip_rgb[2]), 1);
+        f->ClearColor(unit(band->rgb[0]), unit(band->rgb[1]), unit(band->rgb[2]), 1);
         f->Clear(GL_COLOR_BUFFER_BIT);
         f->Disable(GL_SCISSOR_TEST);
     }
@@ -465,6 +472,8 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->Uniform1i(gl->u.rows, frame->rows);
     f->Uniform1i(gl->u.first_row_last, frame->first_row_last ? 1 : 0);
     f->Uniform1i(gl->u.bar_right, frame->bar_right);
+    f->Uniform1i(gl->u.title, frame->title ? 1 : 0);
+    f->Uniform1i(gl->u.title_right, frame->title_right);
 
     f->BindVertexArray(gl->vao);
     f->ActiveTexture(GL_TEXTURE0);
@@ -475,8 +484,9 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->Uniform1i(gl->u.pass, 0);
     f->DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)ncells);
 
-    // Images under the text (z < 0), over the backgrounds.
-    draw_images(gl, frame, frame->below, frame->below_count);
+    // Images under the text (z < 0), over the backgrounds. Only on the grid.
+    const int grid[4] = {frame->clip_x, frame->clip_y, frame->clip_w, frame->clip_h};
+    draw_images(gl, grid, frame->below, frame->below_count);
 
     // Pass 1: glyphs, blended by coverage (out_color's alpha). Color: the
     // usual "over". Alpha: the glyph makes its pixels more opaque, never
@@ -486,8 +496,10 @@ static void gl_draw_frame(void *state, const struct frame *frame) {
     f->Uniform1i(gl->u.pass, 1);
     f->DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)ncells);
 
-    // Images over the text.
-    draw_images(gl, frame, frame->above, frame->above_count);
+    // Images over the text, then the title bar's logo.
+    draw_images(gl, grid, frame->above, frame->above_count);
+    const int window[4] = {0, 0, gl->width, gl->height};
+    draw_images(gl, window, &frame->title_icon, frame->title_icon.image != 0);
 
     if (frame->capture != nullptr)
         capture(gl, frame->capture);

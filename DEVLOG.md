@@ -2385,3 +2385,55 @@ have yet.
 ### Later
 - A config setting for the title bar (`:guiltty`, `:system`, `:none`),
   if drawing it always turns out wrong somewhere (a tiling setup).
+
+## 2026-12-01 — guiltty's own title bar, parts 2 to 4: draw it, move with it, buttons
+
+_Draft: agent, awaiting user_
+
+The title bar turned out to fit the renderer's oldest idea: everything
+on screen is a row of cells. It became one more row of the cell mirror,
+the last one, so no other row changed its number, and the vertex shader
+learned to put that row at the window's top. The tab bar already had
+the trick it needed (its right end drawn against the window's edge), so
+the close button sits in the corner the same way the visualizer does.
+The icons are sprites, like the box-drawing lines: the first version had
+a square whose top and bottom looked dimmer than its sides, because the
+square sat between pixels. Snapping it to whole pixels fixed it.
+
+Moving the window was the part to understand rather than write. On
+Wayland a program can't move its window; it can only ask the compositor,
+during a click, with that click's serial. SDL keeps the serial, so
+guiltty hands SDL a hit-test callback and SDL asks at the right moment.
+Reading SDL's source showed the catch: SDL keeps the press for itself,
+so a double click on the bar never reaches guiltty, and the release
+arrives with no press. The mouse code now drops releases it never saw
+pressed.
+
+Two replay tests measured the cell height as "where the grid starts",
+which is now two cells down. All the other tests passed unchanged.
+The Vulkan tests only run when `vulkaninfo` works (it's in vulkan-tools),
+so on this machine they need `--include vulkan`.
+
+### Later
+- Double click on the title bar to maximize, and a right-click window
+  menu (`xdg_toplevel_show_window_menu`): both need the press SDL keeps.
+- `ProgramsTest` setup returns `{:skip, ...}`, which ExUnit 1.20 rejects:
+  without tmux, mc or screen installed those 13 tests fail instead of
+  skipping.
+
+## 2026-12-01 — the logo in the title bar
+
+_Draft: agent, awaiting user_
+
+Ghostty-style buttons were on the table (round window controls, a new
+tab button, a menu); for now it's just the logo at the left. It's the
+first picture guiltty draws for itself rather than for a program, so it
+reuses the image path from chapter 26: the 256-pixel PNG baked in with
+`#embed`, scaled down on the CPU to exactly the size it's drawn at, and
+drawn last in the frame, outside the grid's clip. The first try at
+the size check had it backwards (it only made the texture if one already
+existed), which a screenshot caught before anything else did.
+
+### Later
+- Ghostty-like header bar: round window controls, a new tab (+)
+  button, a menu (☰). The menu needs a popup drawn in cells.

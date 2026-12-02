@@ -6,9 +6,22 @@
 Every window has a bar along its top: its title, a close button, and a
 place to grab it and drag it around. Who draws that bar depends on the
 desktop, and on whether the window is an X11 or a Wayland window. guiltty
-is heading towards drawing its own, in its own colors, the same
-everywhere. This chapter grows with it. For now it covers the first
-step: making sure guiltty is a Wayland window when it can be.
+draws its own, in the theme's colors, the same on GNOME, KDE, niri and
+X11:
+
+#+begin_example
+  +------------------------------------------------------------+
+  | [>_]                  Claude Code                  _  []  X |  title bar
+  |   zsh     Claude Code                                       |  tab bar
+  | $ ls                                                        |
+  | AGENTS.md  bench  book  CHANGELOG.md  c_src                 |  grid
+  +------------------------------------------------------------+
+#+end_example
+
+Getting there took four steps, and this chapter follows them: be a
+Wayland window when there is a Wayland session, ask the desktop for no
+frame at all, draw the bar as one more row of cells, and tell the
+desktop which parts of it move or resize the window.
 
 * Two display systems
 
@@ -98,6 +111,141 @@ Elixir waits for each frame's report before sending more rows (chapter
 22), so nothing piles up, and the window catches up when you look at it.
 If it ever stalls while visible, this is the first place to look.
 
+* Asking for no frame
+
+=SDL_CreateWindow= gets =SDL_WINDOW_BORDERLESS=. On X11, SDL sets the
+=_MOTIF_WM_HINTS= property to "no decorations", which every window
+manager honors. On Wayland it asks for client-side decorations through
+=xdg-decoration= and then draws none: no libdecor. So the window is
+just the drawable, and whatever is at its top is ours to draw.
+
+* The title bar is one more row
+
+The renderer keeps a mirror of every cell on screen (chapter 6). Row 0
+is the tab bar, rows 1 to =rows= are the grid. The title bar is one more
+row at the mirror's end, =rows + 1=, so no grid row changes its number:
+
+#+begin_example
+  cells row   what                      drawn at (tab_bar: :top)
+  ---------   -----------------------   ------------------------
+  0           tab bar                   y = 1 cell
+  1 .. rows   grid rows 0 .. rows - 1   y = 2 cells ...
+  rows + 1    title bar                 y = 0
+#+end_example
+
+=build_title_bar= fills it: the title (from the TITLE message, the same
+text the desktop gets) centered across the window, and the three
+buttons, three columns each, at the right end. It uses the tab bar's
+colors, so with the tab bar on top the two read as one block. The title
+dims when the window loses the focus.
+
+The backends draw it like the tab bar, with two new frame fields. =title=
+says the last row is the title bar: the vertex shader puts it at the
+window's top (y = 0) and every other row under it, from =origin_y=.
+=title_right= is where its buttons start: like the tab bar's status,
+they're drawn against the window's right edge, past the padding and the
+pixels left over after the last column, so the close button sits in the
+corner. A second band (=strips[1]=) fills the title bar's color across
+the whole width first. In the Vulkan push constants, =title= took the 4
+bytes of padding at offset 72, and =title_right= went at the end (chapter
+19).
+
+The window's height and the grid's rows count the extra row
+(=extra_rows=: 2 instead of 1), so a window asked for as 80 x 24 is one
+cell taller than before, and the grid is still 80 x 24.
+
+* The buttons are sprites
+
+The icons (minimize =_=, maximize =□=, restore, close =×=) don't come from
+the font: a font might not have them, or have them at another size. They
+are /sprites/ (chapter 14): drawings guiltty makes itself, into the
+glyph atlas, like the box-drawing lines and the password lock. Each is
+named by a codepoint text never uses: U+FDD0 to U+FDD3, /noncharacters/
+that Unicode sets aside for a program's own use. =in_button= in
+[[file:../c_src/renderer/core/sprites.c::in_button][sprites.c]] says whether a point is on the icon; each pixel is sampled
+4 x 4 times, so the X's diagonals come out smooth. The square is on
+whole pixels, so its four sides are equally sharp.
+
+* The logo is an image
+
+At the bar's left sits guiltty's logo, in its own colors. Unlike the
+buttons, a one-color sprite can't draw it: the glyph atlas holds coverage
+and a single color per cell. So it goes the way pictures from programs
+go (chapter 26): a texture of RGBA pixels, drawn as a rectangle over the
+cells.
+
+The PNG is baked into the renderer with =#embed=, like the shaders, so
+there's no file to look for at run time:
+
+#+begin_src c
+static const uint8_t logo_png[] = {
+#embed "../../../priv/icons/guiltty-256.png"
+};
+#+end_src
+
+It's drawn at three quarters of the bar's height: some 17 pixels on a
+screen at scale 1, about 15 times smaller than the PNG. The GPU could
+shrink it itself, but its linear filter only looks at the 4 source
+pixels nearest each spot, so most of the picture would be skipped and
+it would come out ragged. =update_title_icon= shrinks it on the CPU instead, once per
+cell size (a new font or screen scale), with an /area average/
+(=shrink=): each result pixel is the mean of the source pixels
+under it (about 15 x 15 of them). The decoder hands over premultiplied
+pixels, which average correctly: the logo's soft edges don't go dark. The texture is then
+exactly the size it's drawn at, one texel per pixel.
+
+The frame carries it as =title_icon=, drawn last, after the cells and
+the program's images, which stay clipped to the grid. In fullscreen
+there's no title bar, so there's no logo either. The title text starts
+after its columns (=icon_cols=), so a long title never runs under it.
+
+* Moving and resizing: the hit test
+
+A window with no frame still needs to move and resize, and on Wayland a
+program can't move its own window: only the compositor can, when the
+program asks during a click (=xdg_toplevel_move=, with that click's
+serial number). SDL does the asking, if the program tells it where the
+title bar and the edges are: =SDL_SetWindowHitTest= with a callback,
+=window_hit_test= in [[file:../c_src/renderer/core/main.c::window_hit_test][main.c]].
+
+#+begin_example
+  pointer moves  --> SDL calls window_hit_test(point)
+                     <-- DRAGGABLE / RESIZE_TOP ... / NORMAL   (SDL keeps it,
+                                                               sets the cursor)
+  left press     --> DRAGGABLE: SDL sends xdg_toplevel_move   (X11: _NET_WM_MOVERESIZE)
+                     RESIZE_*:  SDL sends xdg_toplevel_resize
+                     either way, the press never reaches guiltty
+                     NORMAL:    SDL_EVENT_MOUSE_BUTTON_DOWN, as always
+#+end_example
+
+The answers:
+
+- the outer 5 window units on each side and corner resize, except
+  when maximized or fullscreen;
+- the title bar moves the window, except on its buttons;
+- everything else, buttons included, is NORMAL: clicks for guiltty.
+
+Two things follow from SDL keeping the press. The release still comes,
+with no press before it, so =handle_mouse= drops a release for a button
+it never saw go down (it used to do that only on the tab bar). And a
+double click on the title bar can't maximize: guiltty never sees the
+clicks. The maximize button does it instead.
+
+The buttons are ordinary clicks: =title_bar_mouse= lights one up under
+the pointer (close in the theme's red), and a left press and release on
+the same button acts: =SDL_MinimizeWindow=, =SDL_MaximizeWindow= or
+=SDL_RestoreWindow=, or a pushed =SDL_EVENT_WINDOW_CLOSE_REQUESTED=,
+the same event the desktop's own close sends. niri has no minimizing,
+so there the minimize button does nothing.
+
+* Fullscreen
+
+In fullscreen the title bar goes away: =SDL_EVENT_WINDOW_ENTER_FULLSCREEN=
+calls =show_title_bar(false)=, which gives its row back to the grid
+(a new grid, and a RESIZE to Elixir), and leaving fullscreen brings it
+back. =title_h= is 0 meanwhile, so everything that placed things under
+it moves up.
+
 * Loot
 
 - The Wayland book (wayland-book.com): "Protocol design", "The
@@ -108,6 +256,12 @@ If it ever stalls while visible, this is the first place to look.
   "README-wayland" page.
 - Vulkan spec, =VkPresentModeKHR=: what =FIFO= promises.
 - niri's wiki, "Xwayland".
+- The SDL3 wiki: =SDL_SetWindowHitTest=, =SDL_HitTestResult=,
+  =SDL_WINDOW_BORDERLESS=.
+- The =xdg-shell= protocol: =xdg_toplevel.move=, =xdg_toplevel.resize=
+  and why they need a serial. =xdg-decoration-unstable-v1=.
+- The EWMH spec (freedesktop.org): =_NET_WM_MOVERESIZE=.
+- Unicode's FAQ "Private-Use Characters, Noncharacters & Sentinels".
 
 * Questions
 
@@ -116,6 +270,14 @@ If it ever stalls while visible, this is the first place to look.
 3. How do you make guiltty an X11 window again, without rebuilding it?
 4. What can go wrong with vsync on a compositor without =wp_fifo_v1=,
    and why doesn't it hurt guiltty much?
+5. Why is the title bar the mirror's /last/ row and not a new row 0?
+6. On Wayland, why can't guiltty just move its window itself when the
+   title bar is dragged?
+7. Why can't a double click on the title bar maximize the window?
+8. Why are the buttons sprites at U+FDD0..U+FDD3, and not characters
+   from the font?
+9. Why is the logo scaled down on the CPU and not just drawn smaller by
+   the GPU?
 
 ** Answers
 :PROPERTIES:
@@ -133,3 +295,20 @@ If it ever stalls while visible, this is the first place to look.
    window may not get, so a present can wait until the window is seen.
    Elixir only sends more rows after a frame is reported, so nothing
    piles up while it waits.
+5. Grid row i is mirror row i + 1 everywhere: the cursor, the mouse,
+   damage tracking, the rows from Elixir. A row at the end changes none
+   of those numbers; only the shader has to know to draw it at the top.
+6. Only the compositor moves windows on Wayland. A program can ask, but
+   only during a click, with that click's serial, which SDL has and
+   guiltty doesn't. The hit test lets SDL ask at the right moment.
+7. A press the hit test calls DRAGGABLE goes to the compositor as a
+   move. SDL keeps it, so guiltty never sees either click of the double
+   click.
+8. A font may not have them, or draw them at another size. Drawn by
+   guiltty, they're crisp and the same in every font. Noncharacters
+   are codepoints text never uses, so no program's output can show them
+   by accident.
+9. The GPU's linear filter mixes only the 4 texels nearest each pixel.
+   Shrunk 15 times, most of the picture is skipped and the edges come
+   out jagged. An area average on the CPU uses every source pixel, once
+   per cell size, and leaves a texture the GPU draws one to one.
